@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var pendingPasswordMessage = ""
     @State private var pendingRememberPassword = false
     @State private var connectionErrorMessage: String?
+    @State private var pendingCertificateChange: PendingCertificateChange?
 
     @State private var suppressDeviceAutoConnect = false
     @State private var isReconnecting = false
@@ -408,6 +409,25 @@ struct ContentView: View {
         } message: {
             Text(connectionErrorMessage ?? "")
         }
+        .alert(
+            "Device Certificate Changed",
+            isPresented: Binding(
+                get: { pendingCertificateChange != nil },
+                set: { if !$0 { pendingCertificateChange = nil } }
+            ),
+            presenting: pendingCertificateChange
+        ) { change in
+            Button("Trust New Certificate", role: .destructive) {
+                pendingCertificateChange = nil
+                kvmDeviceManager.trustNewCertificate(change.mismatch)
+                connectToDevice(change.device, password: change.password, rememberPassword: change.rememberPassword)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingCertificateChange = nil
+            }
+        } message: { change in
+            Text(change.mismatch.warningMessage)
+        }
         .toolbar {
             if isFullscreen == false {
                 ToolbarItemGroup(placement: .automatic) {
@@ -470,6 +490,11 @@ struct ContentView: View {
                     print("WebRTC connect failed (API is still connected): \(error)")
                 }
  #endif
+            } catch let mismatch as DeviceCertificateMismatch {
+                await MainActor.run {
+                    isConnected = false
+                    pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
+                }
             } catch {
                 if let kvmError = error as? KVMError, kvmError.promptsForPassword {
                     // Prefill only; the password is sent when the user clicks Connect.
@@ -513,14 +538,17 @@ struct ContentView: View {
         }
     }
 
-    /// True only if the device answered and refused the token. Other failures, such as the
-    /// device still restarting, are left to the reconnect to report.
+    /// True only if the device answered and refused the token, or presented a changed
+    /// certificate (the connect path then shows the certificate warning). Other failures, such
+    /// as the device still restarting, are left to the reconnect to report.
     private func isSessionRejected(by client: GLKVMClient) async -> Bool {
         do {
             try await client.authCheck()
             return false
         } catch GLKVMClient.ClientError.httpError(let statusCode, _) {
             return statusCode == 401 || statusCode == 403
+        } catch is DeviceCertificateMismatch {
+            return true
         } catch {
             return false
         }
@@ -662,6 +690,15 @@ struct ContentView: View {
         pausedCaptureMouseWasEnabled = nil
         isInputCapturePausedForUI = false
     }
+}
+
+/// A connection stopped because the device's certificate changed, kept so that
+/// "Trust New Certificate" can retry it with the same password and Remember choice.
+private struct PendingCertificateChange {
+    let device: KVMDevice
+    let password: String?
+    let rememberPassword: Bool?
+    let mismatch: DeviceCertificateMismatch
 }
 
 private struct WindowReferenceSetter: NSViewRepresentable {
