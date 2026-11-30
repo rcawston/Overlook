@@ -51,7 +51,8 @@ class InputManager: ObservableObject {
 
     /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
     private var pasteKeymap: String?
-    private var isPasteInProgress = false
+    /// The paste being typed on the remote; `nil` when none is running.
+    private var pasteTask: Task<Void, Never>?
     /// The device answers a print request only after typing it (about 80 characters per second)
     /// and cancels typing if the request times out, so long pastes are sent in chunks.
     private static let pasteChunkLength = 500
@@ -66,6 +67,13 @@ class InputManager: ObservableObject {
     @Published var isMouseCaptureEnabled = false
     /// Set once when a paste could not be delivered. The paste is never retried automatically.
     @Published var pasteErrorMessage: String?
+    /// Progress of the running paste, `nil` when none is running.
+    @Published private(set) var pasteProgress: PasteProgress?
+
+    struct PasteProgress: Equatable {
+        let typedCharacters: Int
+        let totalCharacters: Int
+    }
     @Published private(set) var remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load()
 
     enum TransportMode: String, CaseIterable {
@@ -110,6 +118,10 @@ class InputManager: ObservableObject {
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         glkvmClient = client
+        if isNewClient {
+            // A paste belongs to the session it was started in.
+            cancelPaste()
+        }
         if isNewClient, !isSameDevice {
             // Every session starts in Control mode: on disconnect (no client) and on a connect
             // to another device. A new client for the same device, such as a re-login from
@@ -372,6 +384,8 @@ class InputManager: ObservableObject {
         guard isViewOnly != viewOnly else { return }
         isViewOnly = viewOnly
         if viewOnly {
+            // No input may reach the remote in view-only mode, including a running paste.
+            cancelPaste()
             stopFullInputCapture()
         }
     }
@@ -455,6 +469,15 @@ class InputManager: ObservableObject {
                     return
                 }
                 suppressedKeyUps.remove(keyCode)
+            }
+
+            // Escape without modifiers cancels a running paste and does not reach the remote.
+            // Recorded remote keyboard actions always use ⌘, ⌃ or ⌥, so none can shadow it.
+            if isKeyDown, keyCode == 53, !event.isARepeat, pasteTask != nil,
+               modifiers.intersection([.command, .shift, .option, .control]).isEmpty {
+                suppressedKeyUps.insert(keyCode)
+                cancelPaste()
+                return
             }
 
             // ⌘⇧M during capture always enters view-only mode, so the gate closes here
@@ -689,15 +712,19 @@ class InputManager: ObservableObject {
 
     private func pasteClipboardToRemote() {
         // Ignore further pastes while one is still being typed, so text is never sent twice.
-        guard !isPasteInProgress, pasteErrorMessage == nil else { return }
+        guard pasteTask == nil, pasteErrorMessage == nil else { return }
         guard let client = glkvmClient else { return }
         guard let text = NSPasteboard.general.string(forType: .string) else { return }
         let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let configuredKeymap = pasteKeymap
-        isPasteInProgress = true
-        Task { [weak self] in
+        let chunks = Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength)
+        let totalCharacters = trimmed.count
+        pasteProgress = PasteProgress(typedCharacters: 0, totalCharacters: totalCharacters)
+        // Runs on the main actor. After cancelPaste() this task no longer touches any state:
+        // it was cancelled, and a new paste may already be running.
+        pasteTask = Task { [weak self] in
             do {
                 let keymap: String?
                 if let configuredKeymap {
@@ -707,17 +734,35 @@ class InputManager: ObservableObject {
                 }
                 // Sequential, one request per chunk; the first failure stops the paste.
                 // limit 0 disables kvmd's default 1024 character cut-off.
-                for chunk in Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength) {
+                var typedCharacters = 0
+                for chunk in chunks {
+                    try Task.checkCancellation()
                     try await client.hidPrint(text: chunk, keymap: keymap, limit: 0)
+                    try Task.checkCancellation()
+                    typedCharacters += chunk.count
+                    self?.pasteProgress = PasteProgress(typedCharacters: typedCharacters, totalCharacters: totalCharacters)
                 }
             } catch {
+                // A cancelled paste stops silently; the user or the session asked for it.
+                guard !Task.isCancelled else { return }
                 // Deliberately not retried, and no later chunk is sent:
                 // part of the text may already have been typed remotely.
                 print("Paste to remote failed: \(error)")
                 self?.pasteErrorMessage = "The clipboard text could not be sent to the remote computer. Some of it may already have been typed, so it was not retried. Check the connection and the remote keyboard layout in Settings."
             }
-            self?.isPasteInProgress = false
+            guard !Task.isCancelled else { return }
+            self?.pasteTask = nil
+            self?.pasteProgress = nil
         }
+    }
+
+    /// Stops the running paste. Cancelling the request in flight makes the device stop typing;
+    /// text already typed stays. Nothing is retried and no error is shown.
+    func cancelPaste() {
+        guard let task = pasteTask else { return }
+        pasteTask = nil
+        pasteProgress = nil
+        task.cancel()
     }
 
     /// Splits text into consecutive chunks of at most `maxLength` characters (grapheme clusters,
