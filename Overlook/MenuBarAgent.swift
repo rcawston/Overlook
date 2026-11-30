@@ -371,6 +371,10 @@ class MenuBarAgent: NSObject, ObservableObject {
             do {
                 let connected = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
                 await finishSessionConnect(connected)
+            } catch let mismatch as DeviceCertificateMismatch {
+                // Retries with the same password once the user trusts the new certificate.
+                guard confirmTrustingNewCertificate(mismatch) else { return }
+                continue
             } catch let kvmError as KVMError where kvmError.promptsForPassword {
                 // Prefill only; the password is sent when the user clicks Connect.
                 let savedPassword = kvmError == .passwordRejected ? nil : await kvmDeviceManager.savedPassword(for: device)
@@ -387,6 +391,21 @@ class MenuBarAgent: NSObject, ObservableObject {
             }
             return
         }
+    }
+
+    /// Shows the certificate warning. Returns true, with the new certificate pinned, if the
+    /// user chose to trust it.
+    private func confirmTrustingNewCertificate(_ mismatch: DeviceCertificateMismatch) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Device Certificate Changed"
+        alert.informativeText = mismatch.warningMessage
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Trust New Certificate")
+
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        kvmDeviceManager.trustNewCertificate(mismatch)
+        return true
     }
 
     private func finishSessionConnect(_ connectedDevice: KVMDevice) async {
