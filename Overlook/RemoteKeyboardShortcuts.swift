@@ -203,6 +203,9 @@ struct RemoteKeyboardShortcuts: Equatable {
             default: break
             }
         }
+        if modifiers == [.command, .control], keyCode == kVK_ANSI_C {
+            return "for clean view"
+        }
         // The menu bar agent reacts to these whenever Command and Shift are held.
         if modifiers.isSuperset(of: [.command, .shift]),
            [kVK_ANSI_V, kVK_ANSI_O, kVK_ANSI_R].contains(keyCode) {

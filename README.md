@@ -172,6 +172,19 @@ Once connected:
 - If the device drops the connection, for example when its web server restarts, Overlook shows **Connection Lost**, also when only keyboard and mouse input is cut off. **Reconnect** rebuilds both the video session and the device WebSocket that carries keyboard and mouse input. If the device no longer accepts the session (kvmd restarted), Overlook asks for the password again.
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
 
+### 4) Clean view (share only the remote screen)
+
+Press `⌃⌘C`, choose **View → Clean View**, or use the toolbar button (filled rectangle icon) to switch the focused window to clean view. The window then shows only the remote screen, edge to edge: no title bar (with its live stats), window buttons, toolbar or shadow. In a video meeting (Teams, Zoom, Meet, …), share the Overlook window and the other participants see only the remote desktop.
+
+- The video stays where it is on screen; only the window chrome is removed.
+- There is no on-screen control to leave clean view, so nothing extra appears in the shared picture. Press `⌃⌘C` again or choose **View → Clean View** to bring the chrome back. The video stays where it is and the window chrome is added around it, so moves and resizes made in clean view are kept.
+- The stream and session keep running; nothing reconnects.
+- Resize the window by its edges as usual; the video aspect ratio is kept.
+- The window keeps a stable, descriptive title (`Overlook – <device name>`) so you can pick it in a meeting app’s window list. The live stats return to the title when you leave clean view.
+- The corners stay rounded: macOS draws them for every window that can take keyboard input.
+- The window cannot be moved in clean view, so clicks and drags anywhere on the video, including the top edge, always go to the remote. To move the window, leave clean view, move it, and switch back; the video keeps its place both ways.
+- Clean view and full screen do not mix: the toggle is unavailable in full screen, and entering full screen from clean view brings the chrome back first.
+
 ---
 
 ## Window size
@@ -271,6 +284,7 @@ Overlook includes a few “quality of life” shortcuts.
 - `⌘C`: toggles OCR selection mode (so you can “copy” from the remote screen).
 - `⌘V`: pastes macOS clipboard to the remote (configurable, see below).
 - **Insert** and **Ctrl+Alt+Delete**: no shortcut by default; record one in Settings (see below).
+- `⌃⌘C`: toggles clean view (handled locally, not sent to the remote).
 
 ### Remote keyboard actions
 
@@ -282,9 +296,13 @@ Some keys cannot be typed on a Mac keyboard, or macOS intercepts them. Overlook 
 | Ctrl+Alt+Delete | Disabled | `Ctrl+Alt+Delete` as one combination |
 | Paste clipboard as text | `⌘V` | The clipboard, typed via the device’s HID text API |
 
-Configure them in **Settings → Remote keyboard actions**. They apply to all devices. Click a shortcut and press a new combination with `⌘`, `⌃` or `⌥` (`Escape` cancels). Each action can be disabled, and paste can be reset to `⌘V`. Insert and Ctrl+Alt+Delete are disabled by default so that no combination that already reaches the remote (such as `⌘=`) is taken away; pick one the remote does not need, for example `⌘` + the key left of Backspace (`=` on US, `´` on German keyboards) for Insert. Shortcuts are matched by physical key, so they work on any keyboard layout. Insert and Ctrl+Alt+Delete need the GLKVM HID WebSocket transport (the default). Combinations used by another action, `⌘C` (OCR), app shortcuts (`⌘Q`, `⌘W`, `⌘,`, `⌘H`, `⌘M`) and the menu bar’s global shortcuts are rejected. Changes are saved and apply immediately.
+Configure them in **Settings → Remote keyboard actions**. They apply to all devices. Click a shortcut and press a new combination with `⌘`, `⌃` or `⌥` (`Escape` cancels). Each action can be disabled, and paste can be reset to `⌘V`. Insert and Ctrl+Alt+Delete are disabled by default so that no combination that already reaches the remote (such as `⌘=`) is taken away; pick one the remote does not need, for example `⌘` + the key left of Backspace (`=` on US, `´` on German keyboards) for Insert. Shortcuts are matched by physical key, so they work on any keyboard layout. Insert and Ctrl+Alt+Delete need the GLKVM HID WebSocket transport (the default). Combinations used by another action, `⌘C` (OCR), `⌃⌘C` (clean view), app shortcuts (`⌘Q`, `⌘W`, `⌘,`, `⌘H`, `⌘M`) and the menu bar’s global shortcuts are rejected. Changes are saved and apply immediately.
 
 The actions only apply while keyboard capture is active for the video. A matched shortcut is handled locally and its keys are not forwarded; the remote first receives a release for the shortcut’s modifiers, then the action’s keys are pressed and always released. All other keys are forwarded as before.
+
+### App shortcuts
+
+- `⌃⌘C`: toggles **View → Clean View**.
 
 ### Menu bar global shortcuts
 
