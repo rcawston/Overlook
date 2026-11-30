@@ -114,6 +114,7 @@ struct ContentView: View {
         ZStack(alignment: .trailing) {
             if isFullscreen {
                 VideoSurfaceView(
+                    inputSources: inputManager.inputSources,
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
@@ -128,6 +129,7 @@ struct ContentView: View {
                 .allowsHitTesting(!showingSettings)
             } else {
                 VideoSurfaceView(
+                    inputSources: inputManager.inputSources,
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
@@ -171,6 +173,8 @@ struct ContentView: View {
                                 Image(systemName: "personalhotspot")
                             }
                             .help("Connections")
+
+                            InputSourceMenu(switcher: inputManager.inputSources)
 
                             Button(action: { fitWindowToGuest() }) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -274,6 +278,7 @@ struct ContentView: View {
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize))
         .background(WindowTitleSetter(title: windowTitle))
         .background(WindowReferenceSetter(window: $windowRef))
+        .modifier(InputSourceAlerts(switcher: inputManager.inputSources))
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
             applyAppAppearance()
@@ -385,6 +390,8 @@ struct ContentView: View {
                         Image(systemName: "personalhotspot")
                     }
                     .help("Connections")
+
+                    InputSourceMenu(switcher: inputManager.inputSources)
 
                     Button(action: { fitWindowToGuest() }) {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")

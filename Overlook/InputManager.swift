@@ -10,10 +10,12 @@ extension Notification.Name {
 
 @MainActor
 class InputManager: ObservableObject {
+    let inputSources = InputSourceSwitcher()
     private var webRTCManager: WebRTCManager?
     private var glkvmClient: GLKVMClient?
     private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
     private var keyEventMonitor: Any?
+    private var capturedKeyDowns: Set<UInt16> = []
     private var mouseEventMonitor: Any?
     private var isCapturing = false
     private var mouseModeRefreshTask: Task<Void, Never>?
@@ -51,9 +53,19 @@ class InputManager: ObservableObject {
     
     func setup(with webRTCManager: WebRTCManager) {
         self.webRTCManager = webRTCManager
+#if canImport(WebRTC)
+        inputSources.hasVideoActivity = { [weak webRTCManager] in webRTCManager?.hasRecentVideoActivity ?? false }
+#endif
     }
 
     func setGLKVMClient(_ client: GLKVMClient?) {
+        if glkvmClient !== client {
+            if glkvmClient != nil && client != nil {
+                disconnectGLKVMWebSocket()
+            }
+            inputSources.connect(client)
+            capturedKeyDowns.removeAll()
+        }
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         glkvmClient = client
@@ -73,6 +85,7 @@ class InputManager: ObservableObject {
                 let config = try await client.getSystemConfig()
                 await MainActor.run {
                     guard let self, self.glkvmClient === client else { return }
+                    self.inputSources.portNames = config.portNames ?? []
                     self.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
                 }
             } catch {
@@ -233,8 +246,18 @@ class InputManager: ObservableObject {
         isKeyboardCaptureEnabled = true
         
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
-            self?.handleKeyEvent(event)
             guard let self, self.isKeyboardCaptureEnabled else { return event }
+            if self.inputSources.supportsSwitching {
+                if event.type == .keyUp {
+                    guard self.capturedKeyDowns.remove(event.keyCode) != nil else { return event }
+                } else if self.inputSources.isMenuOpen || self.inputSources.notice != nil ||
+                            (NSApp.keyWindow?.firstResponder as? NSPopUpButton)?.identifier == InputSourceMenu.buttonIdentifier {
+                    return event
+                } else if event.type == .keyDown {
+                    self.capturedKeyDowns.insert(event.keyCode)
+                }
+            }
+            self.handleKeyEvent(event)
             return nil
         }
     }
@@ -720,9 +743,13 @@ class InputManager: ObservableObject {
         }
 
         if glkvmWebSocketClient == nil {
-            let ws = try? client.makeWebSocketClient(stream: false)
+            guard let ws = try? client.makeWebSocketClient(stream: false) else { return }
             glkvmWebSocketClient = ws
-            await ws?.connect()
+            await ws.connect()
+            for await event in ws.events {
+                guard glkvmWebSocketClient === ws else { return }
+                inputSources.receive(event)
+            }
         }
     }
 

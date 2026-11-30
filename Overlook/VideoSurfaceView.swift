@@ -12,6 +12,7 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var ocrManager: OCRManager
 
+    @ObservedObject var inputSources: InputSourceSwitcher
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
     @Binding var isShowingOCRResult: Bool
@@ -65,7 +66,7 @@ struct VideoSurfaceView: View {
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                } else {
+                } else if !inputSources.supportsSwitching || (inputSources.switchingTo == nil && !inputSources.noHDMISignal) {
                     Text("No Video Stream")
                         .foregroundColor(.white)
                 }
@@ -113,7 +114,16 @@ struct VideoSurfaceView: View {
                         )
                 }
 
-                if webRTCManager.isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
+                if inputSources.supportsSwitching, let port = inputSources.switchingTo {
+                    ProgressView("Switching to \(inputSources.displayName(for: port))…")
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                } else if inputSources.supportsSwitching, inputSources.noHDMISignal, let port = inputSources.activePort, webRTCManager.isConnected {
+                    Text("No HDMI signal from \(inputSources.displayName(for: port))")
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .allowsHitTesting(false)
+                } else if webRTCManager.isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
                     VStack(spacing: 10) {
                         Text(webRTCManager.isConnecting ? "Connecting…" : "Connection Lost")
                             .font(.headline)
