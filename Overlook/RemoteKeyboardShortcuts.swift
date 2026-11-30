@@ -206,6 +206,12 @@ struct RemoteKeyboardShortcuts: Equatable {
         if modifiers == [.command, .control], keyCode == kVK_ANSI_C {
             return "for clean view"
         }
+        // The view-only intercept matches ⌘⇧M by character, so also reserve the key that
+        // types M on the current layout.
+        if modifiers == [.command, .shift],
+           keyCode == kVK_ANSI_M || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
+            return "for view-only mode"
+        }
         // The menu bar agent reacts to these whenever Command and Shift are held.
         if modifiers.isSuperset(of: [.command, .shift]),
            [kVK_ANSI_V, kVK_ANSI_O, kVK_ANSI_R].contains(keyCode) {

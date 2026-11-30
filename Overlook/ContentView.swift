@@ -138,6 +138,7 @@ struct ContentView: View {
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
                     isReconnecting: isReconnecting,
+                    isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
                     }
@@ -150,6 +151,7 @@ struct ContentView: View {
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
                     isReconnecting: isReconnecting,
+                    isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
                     }
@@ -203,6 +205,8 @@ struct ContentView: View {
                             }
                             .disabled(!isConnected)
                             .help(isOCRModeEnabled ? "Disable OCR Selection" : "Enable OCR Selection")
+
+                            viewOnlyToggleButton
 
                             Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
                                 Image(systemName: "gearshape")
@@ -300,6 +304,7 @@ struct ContentView: View {
         .background(WindowTitleSetter(title: windowTitle, isTitleHidden: isCleanView))
         .background(WindowReferenceSetter(window: $windowRef))
         .focusedSceneValue(\.cleanView, focusedCleanViewBinding)
+        .focusedSceneValue(\.viewOnlyMode, focusedViewOnlyBinding)
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
             applyAppAppearance()
@@ -467,6 +472,8 @@ struct ContentView: View {
 
                 cleanViewButton
 
+                viewOnlyToggleButton
+
                 Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
                     Image(systemName: "gearshape")
                 }
@@ -493,6 +500,26 @@ struct ContentView: View {
     /// Not published in full screen, so the View menu item is disabled there.
     private var focusedCleanViewBinding: Binding<Bool>? {
         isFullscreen ? nil : $isCleanView
+    }
+
+    private var viewOnlyToggleButton: some View {
+        Button(action: { setViewOnly(!isViewOnly) }) {
+            Image(systemName: isViewOnly ? "eye" : "computermouse")
+        }
+        .disabled(!isConnected)
+        .help(isViewOnly ? "Switch to Control (⌘⇧M)" : "Switch to View Only (⌘⇧M)")
+        .accessibilityLabel(isViewOnly ? "Switch to Control" : "Switch to View Only")
+    }
+
+    /// Published to the View menu only while connected, so the menu item is disabled otherwise.
+    private var focusedViewOnlyBinding: Binding<Bool>? {
+        guard isConnected else { return nil }
+        return Binding(get: { inputManager.isViewOnly }, set: { setViewOnly($0) })
+    }
+
+    /// The view-only gate lives in the shared InputManager.
+    private var isViewOnly: Bool {
+        inputManager.isViewOnly
     }
 
     private func connectToDevice(_ device: KVMDevice, password: String? = nil, rememberPassword: Bool? = nil) {
@@ -685,6 +712,24 @@ struct ContentView: View {
         window.setFrame(WindowSizeController.frame(newFrame, keptOnScreenOf: window), display: true, animate: true)
     }
 
+    /// View-only mode closes InputManager's gate, which stops keyboard and mouse capture
+    /// through the regular stop paths, so no keyboard, mouse, scroll or paste input reaches
+    /// the remote. Control mode resumes capture, unless an overlay currently pauses it.
+    @MainActor
+    private func setViewOnly(_ viewOnly: Bool) {
+        guard inputManager.isViewOnly != viewOnly else { return }
+        inputManager.setViewOnly(viewOnly)
+
+        guard !viewOnly, isConnected else { return }
+
+        if isInputCapturePausedForUI {
+            pausedCaptureKeyboardWasEnabled = true
+            pausedCaptureMouseWasEnabled = true
+        } else {
+            inputManager.startFullInputCapture()
+        }
+    }
+
     @MainActor
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
@@ -709,7 +754,7 @@ struct ContentView: View {
 
         guard isInputCapturePausedForUI else { return }
 
-        if isConnected {
+        if isConnected, !isViewOnly {
             if let wasKeyboard = pausedCaptureKeyboardWasEnabled {
                 if wasKeyboard {
                     inputManager.startKeyboardCapture()
