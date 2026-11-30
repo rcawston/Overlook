@@ -472,7 +472,7 @@ final class TrackingContainerView: NSView {
     private func moveWindowByHand(_ window: NSWindow) {
         let startMouse = NSEvent.mouseLocation
         let startOrigin = window.frame.origin
-        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
+        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: NSEvent.foreverDuration, mode: .eventTracking) { event, stop in
             guard let event, event.type == .leftMouseDragged else {
                 stop.pointee = true
                 return
