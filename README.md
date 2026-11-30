@@ -207,6 +207,19 @@ Press `⌃⌘C`, choose **View → Clean View**, or use the toolbar button (fill
 - The window cannot be moved in clean view, so clicks and drags anywhere on the video, including the top edge, always go to the remote. To move the window, leave clean view, move it, and switch back; the video keeps its place both ways.
 - Clean view and full screen do not mix: the toggle is unavailable in full screen, and entering full screen from clean view brings the chrome back first.
 
+### 5) View-only mode (watch or share without controlling)
+
+Press `⌘⇧M`, choose **View → View Only**, or use the toolbar button (mouse/eye icon) to switch the connection between **Control** and **View Only**. The menu item’s checkmark and the toolbar icon show the current mode; nothing is drawn over the video, so screen sharing stays clean.
+
+In view-only mode:
+
+- No keyboard, mouse, scroll or paste (`⌘V`) input reaches the remote machine. Switching stops capture through the regular capture-stop path.
+- Drag anywhere on the video to move the window, also in clean view. A plain click does nothing.
+- OCR selection still works when you enable it, and takes precedence over moving the window.
+- App and window shortcuts (`⌘Q`, `⌘W`, `⌘M`, …) act locally. `⌘C` no longer toggles OCR; use the toolbar button.
+
+Every new connection starts in Control mode. The mode is kept while connected to the same device (for example across Settings/Connections overlays, a device settings change, or **Reconnect**, also when it signs in again after a kvmd restart), and no path can resume input capture while it is on. Disconnecting or connecting to another device switches back to Control.
+
 ---
 
 ## Window size
@@ -307,6 +320,7 @@ Overlook includes a few “quality of life” shortcuts.
 - `⌘V`: pastes macOS clipboard to the remote (configurable, see below).
 - **Insert** and **Ctrl+Alt+Delete**: no shortcut by default; record one in Settings (see below).
 - `⌃⌘C`: toggles clean view (handled locally, not sent to the remote).
+- `⌘⇧M`: switches to view-only mode (handled locally, not sent to the remote).
 
 ### Remote keyboard actions
 
@@ -318,13 +332,14 @@ Some keys cannot be typed on a Mac keyboard, or macOS intercepts them. Overlook 
 | Ctrl+Alt+Delete | Disabled | `Ctrl+Alt+Delete` as one combination |
 | Paste clipboard as text | `⌘V` | The clipboard, typed via the device’s HID text API |
 
-Configure them in **Settings → Remote keyboard actions**. They apply to all devices. Click a shortcut and press a new combination with `⌘`, `⌃` or `⌥` (`Escape` cancels). Each action can be disabled, and paste can be reset to `⌘V`. Insert and Ctrl+Alt+Delete are disabled by default so that no combination that already reaches the remote (such as `⌘=`) is taken away; pick one the remote does not need, for example `⌘` + the key left of Backspace (`=` on US, `´` on German keyboards) for Insert. Shortcuts are matched by physical key, so they work on any keyboard layout. Insert and Ctrl+Alt+Delete need the GLKVM HID WebSocket transport (the default). Combinations used by another action, `⌘C` (OCR), `⌃⌘C` (clean view), app shortcuts (`⌘Q`, `⌘W`, `⌘,`, `⌘H`, `⌘M`) and the menu bar’s global shortcuts are rejected. Changes are saved and apply immediately.
+Configure them in **Settings → Remote keyboard actions**. They apply to all devices. Click a shortcut and press a new combination with `⌘`, `⌃` or `⌥` (`Escape` cancels). Each action can be disabled, and paste can be reset to `⌘V`. Insert and Ctrl+Alt+Delete are disabled by default so that no combination that already reaches the remote (such as `⌘=`) is taken away; pick one the remote does not need, for example `⌘` + the key left of Backspace (`=` on US, `´` on German keyboards) for Insert. Shortcuts are matched by physical key, so they work on any keyboard layout. Insert and Ctrl+Alt+Delete need the GLKVM HID WebSocket transport (the default). Combinations used by another action, `⌘C` (OCR), `⌃⌘C` (clean view), `⌘⇧M` (view only), app shortcuts (`⌘Q`, `⌘W`, `⌘,`, `⌘H`, `⌘M`) and the menu bar’s global shortcuts are rejected. Changes are saved and apply immediately.
 
 The actions only apply while keyboard capture is active for the video. A matched shortcut is handled locally and its keys are not forwarded; the remote first receives a release for the shortcut’s modifiers, then the action’s keys are pressed and always released. All other keys are forwarded as before.
 
 ### App shortcuts
 
 - `⌃⌘C`: toggles **View → Clean View**.
+- `⌘⇧M`: toggles **View → View Only** (switches between Control and View Only).
 
 ### Menu bar global shortcuts
 
