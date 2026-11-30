@@ -229,6 +229,11 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
+            // Clean view stays free of overlays; Escape still cancels a paste there.
+            if !isCleanView {
+                PasteProgressIndicator()
+            }
+
             if showingSettings || showingConnections {
                 Color.black.opacity(0.18)
                     .ignoresSafeArea()
@@ -806,6 +811,55 @@ private struct CertificateChangeAlert: ViewModifier {
             }
         } message: { pending in
             Text(pending.mismatch.warningMessage)
+        }
+    }
+}
+
+/// Shows the running paste with a Cancel button. It appears after a short delay, so a short
+/// paste that finishes quickly does not flash it.
+private struct PasteProgressIndicator: View {
+    @EnvironmentObject var inputManager: InputManager
+
+    @State private var isShown = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            if isShown, let progress = inputManager.pasteProgress {
+                HStack(spacing: 10) {
+                    ProgressView(
+                        value: Double(progress.typedCharacters),
+                        total: Double(max(progress.totalCharacters, 1))
+                    )
+                    .frame(width: 120)
+
+                    Text("Pasting \(progress.typedCharacters.formatted()) of \(progress.totalCharacters.formatted()) characters")
+                        .font(.callout)
+                        .monospacedDigit()
+
+                    Button("Cancel") {
+                        inputManager.cancelPaste()
+                    }
+                    .help("Stop typing the clipboard on the remote (Esc)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 12)
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: inputManager.pasteProgress == nil) {
+            isShown = false
+            guard inputManager.pasteProgress != nil else { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isShown = true
+            }
         }
     }
 }
