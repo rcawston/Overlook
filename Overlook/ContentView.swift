@@ -41,6 +41,8 @@ struct ContentView: View {
     @State private var showFullscreenControls: Bool = false
     @State private var fullscreenHoverTask: Task<Void, Never>?
 
+    @StateObject private var windowSizeController = WindowSizeController()
+
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
     private var preferredColorScheme: ColorScheme? {
@@ -298,6 +300,9 @@ struct ContentView: View {
         .onChange(of: showingConnections) { _, _ in
             updateInputCaptureForUIOverlays()
         }
+        .onChange(of: inputManager.pasteErrorMessage) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
         .onChange(of: windowRef) { _, newValue in
             isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
             showFullscreenControls = false
@@ -316,6 +321,11 @@ struct ContentView: View {
         }
         .onReceive(kvmDeviceManager.$glkvmClient) { client in
             inputManager.setGLKVMClient(client)
+        }
+        .background(WindowSizeControllerAttacher(controller: windowSizeController))
+        .focusedSceneObject(windowSizeController)
+        .onChange(of: webRTCManager.videoSize, initial: true) { _, size in
+            windowSizeController.setVideoSize(size)
         }
         .onReceive(kvmDeviceManager.$connectedDevice) { device in
             Task { @MainActor in
@@ -369,6 +379,19 @@ struct ContentView: View {
                     pendingPassword = ""
                 }
             )
+        }
+        .alert(
+            "Paste Failed",
+            isPresented: Binding(
+                get: { inputManager.pasteErrorMessage != nil },
+                set: { if !$0 { inputManager.pasteErrorMessage = nil } }
+            )
+        ) {
+            Button("OK") {
+                inputManager.pasteErrorMessage = nil
+            }
+        } message: {
+            Text(inputManager.pasteErrorMessage ?? "")
         }
         .alert(
             "Connection Failed",
@@ -558,7 +581,8 @@ struct ContentView: View {
 
     @MainActor
     private func updateInputCaptureForUIOverlays() {
-        let overlayOpen = showingSettings || showingConnections
+        // The paste error alert counts too, so its keyboard input is not sent to the remote.
+        let overlayOpen = showingSettings || showingConnections || inputManager.pasteErrorMessage != nil
 
         if overlayOpen {
             if isInputCapturePausedForUI == false {

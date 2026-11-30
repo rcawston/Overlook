@@ -125,13 +125,43 @@ On connect, Overlook will:
 
 If authentication fails, you’ll be prompted for a password and Overlook will attempt a login.
 
+#### Where the session token is stored
+
+Overlook keeps each saved device’s session token in the macOS Keychain, not in its preferences. Passwords are
+not stored. Keychain items use the service `<bundle ID>.auth-token` and the account `host:port`. They use the
+“after first unlock, this device only” protection class, are not synchronizable and never sync through iCloud
+Keychain. Forgetting a device deletes its token. Overlook never logs tokens.
+
+Tokens saved in plain text by earlier versions are moved into the Keychain on first launch and then removed from
+the preferences (a token whose Keychain write fails stays until the next launch retries it). The saved device list
+keeps its format, so older versions can still read it, but they will ask for the password once because they
+cannot read the Keychain.
+
 ### 3) Control the remote machine
 
 Once connected:
 
 - Mouse movement, clicks, dragging, and scroll are forwarded.
 - Keyboard is captured and forwarded.
+- Keys, modifiers and mouse buttons still held down are released on the remote when Overlook loses focus (another window or app, e.g. `⌘Tab`), when input capture stops (opening Settings or the connections list, turning on OCR mode), and when the connection is closed, lost or reconnected. The remote never sees a stuck `⌘`/`Ctrl` or mouse button.
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
+
+---
+
+## Window size
+
+**Window → Window Size** resizes the window relative to the current video resolution: **0.25×**, **0.5×**, **0.75×**, **1× (1:1 pixels)**, **1.5×** or **2×**.
+
+- **1× (1:1 pixels)** maps one video pixel to one pixel of the display the window is on. On a Retina display, a 1920 × 1080 video then takes 960 × 540 points. The other sizes scale from there.
+- Each item shows the resulting video size in display pixels, for example `1× (1:1 pixels) — 1920 × 1080`.
+- The sizes apply to the video area; the title bar and toolbar come on top.
+- The size that matches the current window is checked.
+- Sizes that would not fit the screen (excluding menu bar and Dock), or that are smaller than the window allows, are disabled instead of being silently shrunk. The choices update when the window moves to another display or the video resolution changes.
+- The window keeps its top-left corner. It only moves if the new size would otherwise extend past the edge of the screen.
+- The menu is unavailable while there is no video and in full screen.
+- The toolbar’s **Fit window to guest** button is unchanged.
+
+These controls only change the local window size. They never change the remote computer’s resolution.
 
 ---
 
@@ -178,6 +208,8 @@ When connected and input capture is active:
 
 - Press `⌘V` on your Mac.
 - Overlook reads your macOS clipboard and sends it to the remote machine via the device’s HID text entry API.
+- Only plain text is sent. Line breaks are normalized to Return key presses; images and formatting are ignored.
+- If a paste fails, Overlook shows an error once and does **not** retry it, because part of the text may already have been typed on the remote machine.
 
 This is ideal for:
 
@@ -186,9 +218,20 @@ This is ideal for:
 - Password manager output (use responsibly)
 - Small scripts / config snippets
 
+### Remote keyboard layout
+
+The device types the text with a keyboard layout (keymap). It must match the layout configured on the remote computer, otherwise characters such as `z`/`y` or symbols come out wrong.
+
+Choose it per device in **Settings → Keyboard settings → Remote keyboard layout (paste)**:
+
+- **Automatic** (default): uses the keymap configured on the KVM device (the **Keymap** setting above it).
+- An explicit layout, e.g. `de` for a German remote computer. The list comes from the device; if it does not provide one, Overlook offers common layouts.
+
+The choice is saved with the device.
+
 ### Tips
 
-- If you paste a very large block of text, the remote side may take time to process.
+- If you paste a very large block of text, the remote side may take time to process. The device types roughly 80 characters per second; Overlook sends long text in consecutive chunks of up to 500 characters and stops at the first chunk that fails.
 - For best reliability, paste smaller chunks when interacting with BIOS/UEFI or slow boot environments.
 
 ---
@@ -267,6 +310,7 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
 - Ensure you’re connected.
 - Ensure input capture is active.
 - Confirm the remote cursor focuses a text field.
+- If the wrong characters appear, set **Remote keyboard layout (paste)** to the remote computer’s layout.
 
 ---
 
@@ -301,7 +345,7 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
 ### Security notes
 
 - The app currently allows insecure TLS for device connections (useful for devices with self-signed certs).
-- Treat your `auth_token` like a password.
+- Treat your `auth_token` like a password. Overlook stores it only in the macOS Keychain.
 
 ---
 
