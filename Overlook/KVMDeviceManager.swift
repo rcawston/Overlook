@@ -12,31 +12,19 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var isScanning = false
     @Published var scanProgress: Double = 0.0
     @Published var autoScanEnabled: Bool = false
+    /// Credential keys (`host:port`) of devices with a password saved in the Keychain.
+    @Published private(set) var savedPasswordDeviceKeys: Set<String> = []
     
     private var networkMonitor: NWPathMonitor?
     private var scanTimer: Timer?
     private var deviceDiscoverySessions: [NWBrowser] = []
 
-    private final class InsecureTLSDelegate: NSObject, URLSessionDelegate {
-        func urlSession(
-            _ session: URLSession,
-            didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
-            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-               let trust = challenge.protectionSpace.serverTrust {
-                completionHandler(.useCredential, URLCredential(trust: trust))
-                return
-            }
-            completionHandler(.performDefaultHandling, nil)
-        }
-    }
-
+    // Discovery probes send no credentials, so they accept any certificate and pin nothing.
     private let probeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 3
-        return URLSession(configuration: config, delegate: InsecureTLSDelegate(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: DeviceTLSDelegate.unpinned(), delegateQueue: nil)
     }()
 
     private let commonProbeTargets: [(host: String, port: Int)] = [
@@ -65,6 +53,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         setupNetworkMonitoring()
         loadPersistedDevices()
         migratePlaintextTokens()
+        Task {
+            savedPasswordDeviceKeys = await Task.detached(operation: { DeviceCredentialStore.accounts(of: .password) }).value
+        }
     }
     
     private func setupNetworkMonitoring() {
@@ -628,8 +619,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         let key = credentialKey(host: host, port: port)
         Task.detached {
-            DeviceTokenStore.delete(account: key)
+            DeviceCredentialStore.delete(.authToken, account: key)
+            DeviceCredentialStore.delete(.password, account: key)
         }
+        savedPasswordDeviceKeys.remove(key)
+        DeviceCertificatePins.removePin(host: host, port: port)
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
         if connectedDevice?.host == host, connectedDevice?.port == port {
@@ -638,8 +632,30 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
     }
     
+    func hasSavedPassword(for device: KVMDevice) -> Bool {
+        savedPasswordDeviceKeys.contains(credentialKey(host: device.host, port: device.port))
+    }
+
+    /// The saved password, read off the main thread. Used only to prefill the password
+    /// prompt; Overlook never signs in with it without the user confirming.
+    func savedPassword(for device: KVMDevice) async -> String? {
+        guard hasSavedPassword(for: device) else { return nil }
+        let key = credentialKey(host: device.host, port: device.port)
+        return await Task.detached(operation: { DeviceCredentialStore.read(.password, account: key) }).value
+    }
+
+    func forgetSavedPassword(for device: KVMDevice) {
+        let key = credentialKey(host: device.host, port: device.port)
+        savedPasswordDeviceKeys.remove(key)
+        Task.detached {
+            DeviceCredentialStore.delete(.password, account: key)
+        }
+    }
+
+    /// `rememberPassword` applies only after a successful login with `password`:
+    /// `true` saves it in the Keychain, `false` removes a saved one, `nil` changes nothing.
     @discardableResult
-    func connectToDevice(_ device: KVMDevice, authToken: String? = nil, password: String? = nil, user: String = "admin") async throws -> KVMDevice {
+    func connectToDevice(_ device: KVMDevice, authToken: String? = nil, password: String? = nil, rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
         // Validate device connection
         let isValid = try await validateDeviceConnection(device)
         guard isValid else {
@@ -662,7 +678,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             finalDevice = device
             if finalDevice.authToken.isEmpty {
                 let key = credentialKey(host: device.host, port: device.port)
-                if let storedToken = await Task.detached(operation: { DeviceTokenStore.read(account: key) }).value {
+                if let storedToken = await Task.detached(operation: { DeviceCredentialStore.read(.authToken, account: key) }).value {
                     finalDevice.authToken = storedToken
                 }
             }
@@ -674,10 +690,22 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         do {
             try await client.authCheck()
+        } catch let mismatch as DeviceCertificateMismatch {
+            // Stopped during the TLS handshake: no token was sent, and no password must be.
+            throw mismatch
         } catch {
             if let password, !password.isEmpty {
-                let token = try await client.authLogin(user: user, password: password)
+                let token: String
+                do {
+                    token = try await client.authLogin(user: user, password: password)
+                } catch GLKVMClient.ClientError.httpError(let statusCode, _) where statusCode < 500 {
+                    await forgetSavedPassword(ifEqualTo: password, for: finalDevice)
+                    throw KVMError.passwordRejected
+                }
                 client.authToken = token
+                if let rememberPassword {
+                    await updateSavedPassword(password, remember: rememberPassword, for: finalDevice)
+                }
 
                 var updated = finalDevice
                 updated.authToken = token
@@ -690,11 +718,41 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
 
+        // Trust on first use: pin the certificate of the first successful connection.
+        if DeviceCertificatePins.pin(host: finalDevice.host, port: finalDevice.port) == nil,
+           let fingerprint = client.serverCertificateFingerprint {
+            DeviceCertificatePins.setPin(fingerprint, host: finalDevice.host, port: finalDevice.port)
+        }
+
         let tokenInKeychain = await storeToken(of: finalDevice)
         let persisted = persistDevice(finalDevice, tokenInKeychain: tokenInKeychain)
         connectedDevice = persisted
         glkvmClient = client
         return persisted
+    }
+
+    /// A saved password the device rejected is known to be wrong; remove it so it is not offered again.
+    private func forgetSavedPassword(ifEqualTo password: String, for device: KVMDevice) async {
+        guard let saved = await savedPassword(for: device), saved == password else { return }
+        forgetSavedPassword(for: device)
+    }
+
+    private func updateSavedPassword(_ password: String, remember: Bool, for device: KVMDevice) async {
+        let key = credentialKey(host: device.host, port: device.port)
+        if remember {
+            if await Task.detached(operation: { DeviceCredentialStore.save(password, as: .password, account: key) }).value {
+                savedPasswordDeviceKeys.insert(key)
+            }
+        } else if savedPasswordDeviceKeys.contains(key) {
+            savedPasswordDeviceKeys.remove(key)
+            await Task.detached(operation: { DeviceCredentialStore.delete(.password, account: key) }).value
+        }
+    }
+
+    /// Replaces the pin with the certificate the device presented in `mismatch`. Only that exact
+    /// certificate is trusted; if the device presents yet another one, the warning appears again.
+    func trustNewCertificate(_ mismatch: DeviceCertificateMismatch) {
+        DeviceCertificatePins.setPin(mismatch.presentedFingerprint, host: mismatch.host, port: mismatch.port)
     }
 
     /// Saves the device's token in the Keychain off the main thread, so a Keychain
@@ -703,7 +761,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let token = device.authToken
         guard !token.isEmpty else { return true }
         let key = credentialKey(host: device.host, port: device.port)
-        return await Task.detached(operation: { DeviceTokenStore.save(token, account: key) }).value
+        return await Task.detached(operation: { DeviceCredentialStore.save(token, as: .authToken, account: key) }).value
     }
 
     private func persistDevice(_ device: KVMDevice, tokenInKeychain: Bool) -> KVMDevice {
@@ -769,7 +827,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         Task {
             let migrated = await Task.detached(operation: {
-                pending.filter { DeviceTokenStore.save($0.token, account: $0.key) }
+                pending.filter { DeviceCredentialStore.save($0.token, as: .authToken, account: $0.key) }
             }).value
             guard !migrated.isEmpty else { return }
 
@@ -993,6 +1051,7 @@ enum KVMError: Error, LocalizedError {
     case authenticationFailed
     case unsupportedCapability
     case networkUnavailable
+    case passwordRejected
     
     var errorDescription: String? {
         switch self {
@@ -1006,41 +1065,76 @@ enum KVMError: Error, LocalizedError {
             return "Device does not support this capability"
         case .networkUnavailable:
             return "Network is not available"
+        case .passwordRejected:
+            return "The password was not accepted"
         }
+    }
+
+    /// Errors the user resolves by entering a password.
+    var promptsForPassword: Bool {
+        self == .authenticationFailed || self == .passwordRejected
+    }
+
+    /// Prompt text that names where the password is sent, so the user can check the address.
+    func passwordPromptMessage(for device: KVMDevice, prefilled: Bool) -> String {
+        let target = device.name.contains(device.connectionString)
+            ? device.connectionString
+            : "\(device.name) (\(device.connectionString))"
+        var message: String
+        switch self {
+        case .passwordRejected:
+            message = "\(target) did not accept the password. Check it and try again."
+        default:
+            message = prefilled
+                ? "Sign in to \(target) with the password saved in the Keychain?"
+                : "Enter the password for \(target)."
+        }
+        if device.httpScheme == "http" {
+            message += " This connection is not encrypted."
+        }
+        return message
     }
 }
 
 // MARK: - Keychain
 
-/// Stores device session tokens as generic-password items in the macOS Keychain:
-/// service `<bundle ID>.auth-token`, account `host:port`. Items are never synchronized
-/// through iCloud and are only readable after the first unlock on this Mac. Tokens are
-/// never logged. The functions are synchronous; call them off the main thread.
-enum DeviceTokenStore {
-    private static var service: String {
-        "\(Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook").auth-token"
+/// Stores device credentials as generic-password items in the macOS Keychain:
+/// service `<bundle ID>.auth-token` or `<bundle ID>.password`, account `host:port`.
+/// Items are never synchronized through iCloud and are only readable after the first
+/// unlock on this Mac. Secrets are never logged. The functions are synchronous; call
+/// them off the main thread.
+enum DeviceCredentialStore {
+    enum Kind: String {
+        case authToken = "auth-token"
+        case password
+
+        var service: String {
+            "\(Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook").\(rawValue)"
+        }
     }
 
     /// The data protection keychain needs a keychain access group (provisioning profile).
     /// Builds without one get errSecMissingEntitlement and use the login keychain instead.
     private static let keychains = [true, false]
 
-    private static func baseQuery(account: String, dataProtection: Bool) -> [String: Any] {
+    private static func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrService as String: kind.service,
             kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
         if dataProtection {
             query[kSecUseDataProtectionKeychain as String] = true
         }
         return query
     }
 
-    static func read(account: String) -> String? {
+    static func read(_ kind: Kind, account: String) -> String? {
         for dataProtection in keychains {
-            var query = baseQuery(account: account, dataProtection: dataProtection)
+            var query = baseQuery(kind, account: account, dataProtection: dataProtection)
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne
 
@@ -1050,55 +1144,247 @@ enum DeviceTokenStore {
                 return value
             }
             if status != errSecItemNotFound, status != errSecMissingEntitlement {
-                log("read", status)
+                log("read", kind, status)
             }
         }
         return nil
     }
 
-    static func save(_ token: String, account: String) -> Bool {
+    static func save(_ value: String, as kind: Kind, account: String) -> Bool {
         let attributes: [String: Any] = [
-            kSecValueData as String: Data(token.utf8),
+            kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
 
         for dataProtection in keychains {
-            let status = SecItemUpdate(baseQuery(account: account, dataProtection: dataProtection) as CFDictionary, attributes as CFDictionary)
+            let status = SecItemUpdate(baseQuery(kind, account: account, dataProtection: dataProtection) as CFDictionary, attributes as CFDictionary)
             if status == errSecSuccess {
                 return true
             }
             if status != errSecItemNotFound, status != errSecMissingEntitlement {
-                log("update", status)
+                log("update", kind, status)
             }
         }
 
         for dataProtection in keychains {
-            var item = baseQuery(account: account, dataProtection: dataProtection)
+            var item = baseQuery(kind, account: account, dataProtection: dataProtection)
             item.merge(attributes) { _, new in new }
-            item[kSecAttrLabel as String] = "Overlook session for \(account)"
+            item[kSecAttrLabel as String] = "Overlook \(kind == .password ? "password" : "session") for \(account)"
 
             let status = SecItemAdd(item as CFDictionary, nil)
             if status == errSecSuccess {
                 return true
             }
             if status != errSecMissingEntitlement {
-                log("add", status)
+                log("add", kind, status)
                 return false
             }
         }
         return false
     }
 
-    static func delete(account: String) {
+    static func delete(_ kind: Kind, account: String) {
         for dataProtection in keychains {
-            let status = SecItemDelete(baseQuery(account: account, dataProtection: dataProtection) as CFDictionary)
+            let status = SecItemDelete(baseQuery(kind, account: account, dataProtection: dataProtection) as CFDictionary)
             if status != errSecSuccess, status != errSecItemNotFound, status != errSecMissingEntitlement {
-                log("delete", status)
+                log("delete", kind, status)
             }
         }
     }
 
-    private static func log(_ operation: String, _ status: OSStatus) {
-        NSLog("[Overlook keychain] token %@ failed: %@", operation, "\(status)")
+    /// Accounts that have an item of this kind. Reads attributes only, never secrets.
+    static func accounts(of kind: Kind) -> Set<String> {
+        var accounts: Set<String> = []
+        for dataProtection in keychains {
+            var query = baseQuery(kind, account: nil, dataProtection: dataProtection)
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitAll
+
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecSuccess, let items = result as? [[String: Any]] {
+                for item in items {
+                    if let account = item[kSecAttrAccount as String] as? String {
+                        accounts.insert(account)
+                    }
+                }
+            } else if status != errSecItemNotFound, status != errSecMissingEntitlement {
+                log("list", kind, status)
+            }
+        }
+        return accounts
+    }
+
+    private static func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
+        NSLog("[Overlook keychain] %@ %@ failed: %@", kind.rawValue, operation, "\(status)")
+    }
+}
+
+// MARK: - Certificate pinning
+
+/// SHA-256 fingerprints of device certificates, pinned on first use per `host:port`.
+/// GLKVM devices serve self-signed certificates that the system cannot verify, so the
+/// fingerprint seen on the first successful connection is saved and every later TLS
+/// connection to that address must present the same certificate. Fingerprints are not
+/// secret, so they live in UserDefaults next to the saved device list.
+enum DeviceCertificatePins {
+    private static let defaultsKey = "overlook.certificate_pins.v1"
+
+    private static func key(host: String, port: Int) -> String {
+        "\(host.lowercased()):\(port)"
+    }
+
+    private static func readAll() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    }
+
+    static func pin(host: String, port: Int) -> String? {
+        readAll()[key(host: host, port: port)]
+    }
+
+    static func setPin(_ fingerprint: String, host: String, port: Int) {
+        var pins = readAll()
+        pins[key(host: host, port: port)] = fingerprint
+        UserDefaults.standard.set(pins, forKey: defaultsKey)
+    }
+
+    static func removePin(host: String, port: Int) {
+        var pins = readAll()
+        guard pins.removeValue(forKey: key(host: host, port: port)) != nil else { return }
+        UserDefaults.standard.set(pins, forKey: defaultsKey)
+    }
+
+    /// SHA-256 of the leaf certificate's DER encoding, as uppercase hex pairs separated by
+    /// colons (the format of `openssl x509 -noout -fingerprint -sha256`).
+    static func leafFingerprint(of trust: SecTrust) -> String? {
+        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            return nil
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        return SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    /// The first and last four bytes, for comparing fingerprints at a glance.
+    static func shortForm(_ fingerprint: String) -> String {
+        let bytes = fingerprint.split(separator: ":")
+        guard bytes.count > 8 else { return fingerprint }
+        return bytes.prefix(4).joined(separator: ":") + "…" + bytes.suffix(4).joined(separator: ":")
+    }
+}
+
+/// A device presented a different certificate than the one pinned for its address.
+/// The connection was stopped during the TLS handshake, before any request, token or
+/// password was sent.
+struct DeviceCertificateMismatch: Error, CustomStringConvertible {
+    let host: String
+    let port: Int
+    let pinnedFingerprint: String
+    let presentedFingerprint: String
+
+    var hostPort: String {
+        "\(host):\(port)"
+    }
+
+    /// The warning shown in the main window and from the menu bar.
+    var warningMessage: String {
+        """
+        \(hostPort) presented a different certificate than the one Overlook saved for it. Overlook stopped the connection and sent nothing.
+
+        Saved: \(DeviceCertificatePins.shortForm(pinnedFingerprint))
+        Now: \(DeviceCertificatePins.shortForm(presentedFingerprint))
+
+        This is expected after a firmware update, a reset or a regenerated certificate. Otherwise, another device may be answering at this address. Trust the new certificate only if you know why it changed.
+        """
+    }
+
+    var description: String {
+        "The certificate of \(hostPort) has changed (saved \(DeviceCertificatePins.shortForm(pinnedFingerprint)), now \(DeviceCertificatePins.shortForm(presentedFingerprint))). The connection was stopped and nothing was sent."
+    }
+}
+
+/// The one place where Overlook evaluates TLS server trust for device connections:
+/// the HTTP API and login, the `/api/ws` WebSocket (all through `GLKVMClient`),
+/// Janus signaling (`WebRTCManager`) and the discovery probe.
+///
+/// With an endpoint, the device's self-signed certificate is accepted only if its
+/// fingerprint matches the pin for `host:port`. Without a pin yet, the first certificate
+/// this session sees is accepted and kept in `observedFingerprint`, so the caller can pin
+/// it once the connection succeeds; later connections in the same session must match it.
+/// A mismatch cancels the handshake and is kept in `mismatch`.
+///
+/// Without an endpoint (discovery probes, which send no credentials), any certificate is
+/// accepted and nothing is pinned.
+final class DeviceTLSDelegate: NSObject, URLSessionDelegate {
+    private let endpoint: (host: String, port: Int)?
+    private let lock = NSLock()
+    private var _observedFingerprint: String?
+    private var _mismatch: DeviceCertificateMismatch?
+
+    convenience init(host: String, port: Int) {
+        self.init(endpoint: (host, port))
+    }
+
+    /// Accepts any certificate without pinning. Only for requests that carry no credentials.
+    static func unpinned() -> DeviceTLSDelegate {
+        DeviceTLSDelegate(endpoint: nil)
+    }
+
+    private init(endpoint: (host: String, port: Int)?) {
+        self.endpoint = endpoint
+    }
+
+    var observedFingerprint: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _observedFingerprint
+    }
+
+    var mismatch: DeviceCertificateMismatch? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _mismatch
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+
+        guard let endpoint else {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+
+        guard let fingerprint = DeviceCertificatePins.leafFingerprint(of: trust),
+              accept(fingerprint, host: endpoint.host, port: endpoint.port) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    private func accept(_ fingerprint: String, host: String, port: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let expected = DeviceCertificatePins.pin(host: host, port: port) ?? _observedFingerprint,
+           expected != fingerprint {
+            _mismatch = DeviceCertificateMismatch(host: host, port: port, pinnedFingerprint: expected, presentedFingerprint: fingerprint)
+            NSLog("[Overlook tls] certificate of %@:%d changed: pinned %@, presented %@; connection stopped", host, port, expected, fingerprint)
+            return false
+        }
+
+        if _observedFingerprint == nil {
+            _observedFingerprint = fingerprint
+        }
+        return true
     }
 }

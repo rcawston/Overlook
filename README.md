@@ -38,7 +38,7 @@ This is especially useful for:
 
 ### 2) Paste to the remote machine with `⌘V`
 
-Overlook intercepts `⌘V` while input capture is enabled and sends the macOS clipboard to the remote via the device’s HID “print text” API.
+Overlook intercepts `⌘V` (configurable, see [Remote keyboard actions](#remote-keyboard-actions)) while input capture is enabled and sends the macOS clipboard to the remote via the device’s HID “print text” API.
 
 This replaces the old “Paste to Remote” settings UI: the workflow is now the shortcut you already expect.
 
@@ -112,6 +112,18 @@ From the menu bar:
 
 - Use the Overlook status item to scan and connect quickly.
 
+#### Connecting over Tailscale
+
+To reach a KVM through Tailscale, use **Manual Connect…** with its Tailscale address (`100.x.y.z`) or its
+MagicDNS name.
+
+GLKVM devices serve a self-signed certificate that has expired. macOS App Transport Security (ATS) rejects such a
+certificate before Overlook’s own handling runs, except for local network addresses, and Tailscale addresses and
+names do not count as local. Overlook therefore disables ATS (`NSAllowsArbitraryLoads` in `Overlook/Info.plist`).
+This does more than relax certificate checks: it also allows plain, unencrypted HTTP connections to any host.
+Overlook verifies HTTPS devices itself by [pinning their certificate](#certificate-pinning) on first use; plain HTTP
+connections are not verified on any network.
+
 ### 2) Connect
 
 Select a device, then connect.
@@ -128,14 +140,49 @@ If authentication fails, you’ll be prompted for a password and Overlook will a
 #### Where the session token is stored
 
 Overlook keeps each saved device’s session token in the macOS Keychain, not in its preferences. Passwords are
-not stored. Keychain items use the service `<bundle ID>.auth-token` and the account `host:port`. They use the
+only stored if you choose to (see below). Keychain items use the service `<bundle ID>.auth-token` and the
+account `host:port`. They use the
 “after first unlock, this device only” protection class, are not synchronizable and never sync through iCloud
-Keychain. Forgetting a device deletes its token. Overlook never logs tokens.
+Keychain. Forgetting a device deletes its token. Overlook never logs tokens or passwords.
+
+#### Saved passwords (optional)
+
+The password prompt has a **Remember password in Keychain** option, off by default. When it is on and the login
+succeeds, the password is saved for that device (service `<bundle ID>.password`, same protection as the token).
+Overlook never signs in with a saved password on its own: the next time the device asks for a login, the prompt
+opens prefilled and names the address it will be sent to, and the password is only sent when you click
+**Connect**. If the device rejects it, the saved password is removed and the prompt opens again empty. Turning the option off on a successful login
+removes the saved password. To remove it at any time, select the device in **Connections** and click
+**Forget Password**, or use **Devices → Forget Saved Password** in the menu bar. Forgetting a device removes its
+token and password.
 
 Tokens saved in plain text by earlier versions are moved into the Keychain on first launch and then removed from
 the preferences (a token whose Keychain write fails stays until the next launch retries it). The saved device list
 keeps its format, so older versions can still read it, but they will ask for the password once because they
 cannot read the Keychain.
+
+#### Certificate pinning
+
+GLKVM devices serve a self-signed certificate that macOS cannot verify, so Overlook pins it on first use instead.
+The first time a connection to a `host:port` succeeds, Overlook saves the SHA-256 fingerprint of the device's
+certificate. Every later connection to that address (API and login, the HID WebSocket and WebRTC signaling) must
+present the same certificate. Devices saved by earlier versions are pinned silently on their next successful
+connection. Pins are stored in Overlook's preferences next to the saved device list; Forget Device removes the pin.
+
+If the certificate is different, Overlook stops the connection during the TLS handshake, before any token or
+password is sent, and shows **Device Certificate Changed** with the address and the start and end of both
+fingerprints. **Cancel** leaves the device disconnected. **Trust New Certificate** replaces the pin with the
+certificate the device just presented and connects.
+
+A firmware update, a reset or regenerating the certificate on the device changes the fingerprint, so the warning
+is expected after one of those. If none of them happened, another device may be answering at that address; don't
+trust it. To check, compare the fingerprint with the one on the device itself. On a GLKVM, run this over SSH:
+`openssl x509 -in /etc/kvmd/user/ssl/server.crt -noout -fingerprint -sha256`. The warning shows the first and
+last four bytes of that value.
+
+Plain HTTP (ports 80 and 8080) has no certificate, so it cannot be pinned: anyone on the network path can read
+and change the traffic, including the session token and the password. The password prompt says when a connection
+is not encrypted. Use HTTPS outside a network you trust.
 
 ### 3) Control the remote machine
 
@@ -144,7 +191,34 @@ Once connected:
 - Mouse movement, clicks, dragging, and scroll are forwarded.
 - Keyboard is captured and forwarded.
 - Keys, modifiers and mouse buttons still held down are released on the remote when Overlook loses focus (another window or app, e.g. `⌘Tab`), when input capture stops (opening Settings or the connections list, turning on OCR mode), and when the connection is closed, lost or reconnected. The remote never sees a stuck `⌘`/`Ctrl` or mouse button.
+- If the device drops the connection, for example when its web server restarts, Overlook shows **Connection Lost**, also when only keyboard and mouse input is cut off. **Reconnect** rebuilds both the video session and the device WebSocket that carries keyboard and mouse input. If the device no longer accepts the session (kvmd restarted), Overlook asks for the password again.
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
+
+### 4) Clean view (share only the remote screen)
+
+Press `⌃⌘C`, choose **View → Clean View**, or use the toolbar button (filled rectangle icon) to switch the focused window to clean view. The window then shows only the remote screen, edge to edge: no title bar (with its live stats), window buttons, toolbar or shadow. In a video meeting (Teams, Zoom, Meet, …), share the Overlook window and the other participants see only the remote desktop.
+
+- The video stays where it is on screen; only the window chrome is removed.
+- There is no on-screen control to leave clean view, so nothing extra appears in the shared picture. Press `⌃⌘C` again or choose **View → Clean View** to bring the chrome back. The video stays where it is and the window chrome is added around it, so moves and resizes made in clean view are kept.
+- The stream and session keep running; nothing reconnects.
+- Resize the window by its edges as usual; the video aspect ratio is kept.
+- The window keeps a stable, descriptive title (`Overlook – <device name>`) so you can pick it in a meeting app’s window list. The live stats return to the title when you leave clean view.
+- The corners stay rounded: macOS draws them for every window that can take keyboard input.
+- The window cannot be moved in clean view, so clicks and drags anywhere on the video, including the top edge, always go to the remote. To move the window, leave clean view, move it, and switch back; the video keeps its place both ways.
+- Clean view and full screen do not mix: the toggle is unavailable in full screen, and entering full screen from clean view brings the chrome back first.
+
+### 5) View-only mode (watch or share without controlling)
+
+Press `⌘⇧M`, choose **View → View Only**, or use the toolbar button (mouse/eye icon) to switch the connection between **Control** and **View Only**. The menu item’s checkmark and the toolbar icon show the current mode; nothing is drawn over the video, so screen sharing stays clean.
+
+In view-only mode:
+
+- No keyboard, mouse, scroll or paste (`⌘V`) input reaches the remote machine. Switching stops capture through the regular capture-stop path.
+- Drag anywhere on the video to move the window, also in clean view. A plain click does nothing.
+- OCR selection still works when you enable it, and takes precedence over moving the window.
+- App and window shortcuts (`⌘Q`, `⌘W`, `⌘M`, …) act locally. `⌘C` no longer toggles OCR; use the toolbar button.
+
+Every new connection starts in Control mode. The mode is kept while connected to the same device (for example across Settings/Connections overlays, a device settings change, or **Reconnect**, also when it signs in again after a kvmd restart), and no path can resume input capture while it is on. Disconnecting or connecting to another device switches back to Control.
 
 ---
 
@@ -159,7 +233,7 @@ Once connected:
 - Sizes that would not fit the screen (excluding menu bar and Dock), or that are smaller than the window allows, are disabled instead of being silently shrunk. The choices update when the window moves to another display or the video resolution changes.
 - The window keeps its top-left corner. It only moves if the new size would otherwise extend past the edge of the screen.
 - The menu is unavailable while there is no video and in full screen.
-- The toolbar’s **Fit window to guest** button is unchanged.
+- The toolbar’s **Fit window to guest** button makes the video area as many points wide and high as the video has pixels, shrunk to fit the screen if needed. Like the menu, it keeps the top-left corner and only moves the window if it would otherwise extend past the edge of the screen.
 
 These controls only change the local window size. They never change the remote computer’s resolution.
 
@@ -243,7 +317,29 @@ Overlook includes a few “quality of life” shortcuts.
 ### In-session shortcuts (while keyboard capture is enabled)
 
 - `⌘C`: toggles OCR selection mode (so you can “copy” from the remote screen).
-- `⌘V`: pastes macOS clipboard to the remote.
+- `⌘V`: pastes macOS clipboard to the remote (configurable, see below).
+- **Insert** and **Ctrl+Alt+Delete**: no shortcut by default; record one in Settings (see below).
+- `⌃⌘C`: toggles clean view (handled locally, not sent to the remote).
+- `⌘⇧M`: switches to view-only mode (handled locally, not sent to the remote).
+
+### Remote keyboard actions
+
+Some keys cannot be typed on a Mac keyboard, or macOS intercepts them. Overlook can send them from a local shortcut instead:
+
+| Action | Default | Sends |
+| --- | --- | --- |
+| Insert | Disabled | `Insert` |
+| Ctrl+Alt+Delete | Disabled | `Ctrl+Alt+Delete` as one combination |
+| Paste clipboard as text | `⌘V` | The clipboard, typed via the device’s HID text API |
+
+Configure them in **Settings → Remote keyboard actions**. They apply to all devices. Click a shortcut and press a new combination with `⌘`, `⌃` or `⌥` (`Escape` cancels). Each action can be disabled, and paste can be reset to `⌘V`. Insert and Ctrl+Alt+Delete are disabled by default so that no combination that already reaches the remote (such as `⌘=`) is taken away; pick one the remote does not need, for example `⌘` + the key left of Backspace (`=` on US, `´` on German keyboards) for Insert. Shortcuts are matched by physical key, so they work on any keyboard layout. Insert and Ctrl+Alt+Delete need the GLKVM HID WebSocket transport (the default). Combinations used by another action, `⌘C` (OCR), `⌃⌘C` (clean view), `⌘⇧M` (view only), app shortcuts (`⌘Q`, `⌘W`, `⌘,`, `⌘H`, `⌘M`) and the menu bar’s global shortcuts are rejected. Changes are saved and apply immediately.
+
+The actions only apply while keyboard capture is active for the video. A matched shortcut is handled locally and its keys are not forwarded; the remote first receives a release for the shortcut’s modifiers, then the action’s keys are pressed and always released. All other keys are forwarded as before.
+
+### App shortcuts
+
+- `⌃⌘C`: toggles **View → Clean View**.
+- `⌘⇧M`: toggles **View → View Only** (switches between Control and View Only).
 
 ### Menu bar global shortcuts
 
@@ -299,6 +395,11 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
 - Try toggling reconnect.
 - Check the window title stats (bitrate/fps) to confirm frames are arriving.
 
+### “Video Connection Failed” after connecting
+
+- Overlook is connected to the device, but the video could not be set up. The window shows the reason and a **Reconnect** button.
+- If it reports HTTP 502 from `/janus/ws`, the device’s WebRTC video service is not running. This happens when **Video → Transfer** is set to “WebRTC (Native)” in the device’s web UI. Switch it to “WebRTC”, then click **Reconnect**. Overlook does not change this setting itself, because an open web UI sets it again.
+
 ### “OCR doesn’t detect text”
 
 - Increase stream quality (higher bitrate helps OCR).
@@ -330,7 +431,9 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
   - Optional audio/mic track.
 - `Overlook/InputManager.swift`
   - Keyboard/mouse capture.
-  - Local→remote paste (`⌘V`).
+  - Local→remote paste and remote keyboard actions (Insert, Ctrl+Alt+Delete).
+- `Overlook/RemoteKeyboardShortcuts.swift`
+  - Remote keyboard actions, their configurable shortcuts and validation.
   - HID transport via WebSocket to the device.
 - `Overlook/OCRManager.swift` + `Overlook/OCRViews.swift`
   - Apple Vision OCR pipeline.
@@ -344,8 +447,8 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
 
 ### Security notes
 
-- The app currently allows insecure TLS for device connections (useful for devices with self-signed certs).
-- Treat your `auth_token` like a password. Overlook stores it only in the macOS Keychain.
+- The app accepts the self-signed certificates of KVM devices, pinned on first use (see [Certificate pinning](#certificate-pinning)).
+- Treat your `auth_token` like a password. Overlook stores it, and a password you choose to remember, only in the macOS Keychain.
 
 ---
 

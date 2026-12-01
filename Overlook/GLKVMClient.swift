@@ -257,34 +257,14 @@ final class GLKVMClient {
         case requestRejected
     }
 
-    private final class SessionDelegate: NSObject, URLSessionDelegate {
-        let allowInsecureTLS: Bool
-
-        init(allowInsecureTLS: Bool) {
-            self.allowInsecureTLS = allowInsecureTLS
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
-            guard allowInsecureTLS,
-                  challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-                  let trust = challenge.protectionSpace.serverTrust else {
-                completionHandler(.performDefaultHandling, nil)
-                return
-            }
-
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        }
-    }
-
     let baseURL: URL
     var authToken: String?
 
     private let session: URLSession
+    private let trustDelegate: DeviceTLSDelegate?
 
+    /// With `allowInsecureTLS`, the device's self-signed certificate is accepted if it matches
+    /// the pin for `host:port` (see `DeviceTLSDelegate`); otherwise the system's checks apply.
     init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true) throws {
         let scheme = Self.defaultHTTPScheme(for: port)
         guard let url = URL(string: "\(scheme)://\(host):\(port)") else {
@@ -298,7 +278,28 @@ final class GLKVMClient {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
-        self.session = URLSession(configuration: config, delegate: SessionDelegate(allowInsecureTLS: allowInsecureTLS), delegateQueue: nil)
+        let trustDelegate = allowInsecureTLS ? DeviceTLSDelegate(host: host, port: port) : nil
+        self.trustDelegate = trustDelegate
+        self.session = URLSession(configuration: config, delegate: trustDelegate, delegateQueue: nil)
+    }
+
+    /// Fingerprint of the certificate this client's connections presented, nil before the
+    /// first TLS connection and for plain HTTP.
+    var serverCertificateFingerprint: String? {
+        trustDelegate?.observedFingerprint
+    }
+
+    /// Runs a request; one the certificate pin stopped throws `DeviceCertificateMismatch`
+    /// instead of a generic cancellation.
+    private func perform(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: request)
+        } catch {
+            if let mismatch = trustDelegate?.mismatch {
+                throw mismatch
+            }
+            throw error
+        }
     }
 
     static func defaultHTTPScheme(for port: Int) -> String {
@@ -358,7 +359,7 @@ final class GLKVMClient {
             request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await perform(request)
         guard let http = response as? HTTPURLResponse else {
             throw ClientError.decodingFailed
         }
@@ -422,7 +423,7 @@ final class GLKVMClient {
         request.httpBody = body
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await perform(request)
         guard let http = response as? HTTPURLResponse else {
             throw ClientError.decodingFailed
         }
@@ -598,7 +599,7 @@ extension GLKVMClient {
             request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await perform(request)
         guard let http = response as? HTTPURLResponse else {
             throw ClientError.decodingFailed
         }
@@ -1076,8 +1077,11 @@ extension GLKVMClient {
 }
 
 extension GLKVMClient {
+    /// `stream` tells kvmd whether this client watches the video. kvmd runs the video streamer
+    /// only while at least one socket has it enabled.
     func makeWebSocketClient(stream: Bool = true) throws -> WebSocketClient {
-        let url = try websocketURL()
+        var url = try websocketURL()
+        url.append(queryItems: [URLQueryItem(name: "stream", value: stream ? "1" : "0")])
 
         var request = URLRequest(url: url)
         if let authToken, !authToken.isEmpty {
@@ -1094,6 +1098,8 @@ extension GLKVMClient {
             case decodingFailed
         }
 
+        /// Finishes when the socket is closed, either by `disconnect()` or because the
+        /// connection failed or the device closed it.
         nonisolated let events: AsyncStream<GLKVMWebSocketEvent>
         private let continuation: AsyncStream<GLKVMWebSocketEvent>.Continuation
 
@@ -1123,7 +1129,7 @@ extension GLKVMClient {
 
             receiveTask = Task { [weak self] in
                 guard let self else { return }
-                await self.receiveLoop()
+                await self.receiveLoop(ws)
             }
 
             pingTask = Task { [weak self] in
@@ -1131,9 +1137,31 @@ extension GLKVMClient {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     if Task.isCancelled { break }
-                    try? await self.send(eventType: "ping")
+                    do {
+                        try await self.send(eventType: "ping")
+                    } catch {
+                        await self.handleClosed(ws)
+                        break
+                    }
                 }
             }
+        }
+
+        /// Cleans up after the connection ended without `disconnect()`. Does nothing if `ws`
+        /// is no longer the current task.
+        private func handleClosed(_ ws: URLSessionWebSocketTask) {
+            guard task === ws else { return }
+
+            receiveTask?.cancel()
+            receiveTask = nil
+
+            pingTask?.cancel()
+            pingTask = nil
+
+            ws.cancel(with: .goingAway, reason: nil)
+            task = nil
+
+            continuation.finish()
         }
 
         func disconnect() {
@@ -1236,12 +1264,11 @@ extension GLKVMClient {
             try await sendBinary(payload)
         }
 
-        private func receiveLoop() async {
+        private func receiveLoop(_ ws: URLSessionWebSocketTask) async {
             let decoder = JSONDecoder()
             while !Task.isCancelled {
-                guard let task else { break }
                 do {
-                    let msg = try await task.receive()
+                    let msg = try await ws.receive()
                     switch msg {
                     case .string(let text):
                         guard let data = text.data(using: .utf8) else { continue }
@@ -1259,6 +1286,7 @@ extension GLKVMClient {
                     break
                 }
             }
+            handleClosed(ws)
         }
     }
 }
