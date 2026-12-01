@@ -171,8 +171,9 @@ connection. Pins are stored in Overlook's preferences next to the saved device l
 
 If the certificate is different, Overlook stops the connection during the TLS handshake, before any token or
 password is sent, and shows **Device Certificate Changed** with the address and the start and end of both
-fingerprints. **Cancel** leaves the device disconnected. **Trust New Certificate** replaces the pin with the
-certificate the device just presented and connects.
+fingerprints. A session that is still open to that address, for example when the warning comes from
+**Reconnect**, is closed as if you clicked Disconnect. **Cancel** leaves the device disconnected. **Trust New
+Certificate** replaces the pin with the certificate the device just presented and connects.
 
 A firmware update, a reset or regenerating the certificate on the device changes the fingerprint, so the warning
 is expected after one of those. If none of them happened, another device may be answering at that address; don't
