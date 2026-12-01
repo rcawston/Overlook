@@ -555,7 +555,13 @@ struct ContentView: View {
  #endif
             } catch let mismatch as DeviceCertificateMismatch {
                 await MainActor.run {
-                    isConnected = false
+                    // The certificate at this address can no longer be trusted: end a session that
+                    // is still open to it (e.g. from Reconnect), as Disconnect does. A session to
+                    // another device stays.
+                    if let connected = kvmDeviceManager.connectedDevice,
+                       connected.host == device.host, connected.port == device.port {
+                        endSession()
+                    }
                     pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
                 }
             } catch {
@@ -659,21 +665,26 @@ struct ContentView: View {
 
     private func toggleConnection() {
         if isConnected {
-            webRTCManager.disconnect()
-
-            let client = kvmDeviceManager.glkvmClient
-            Task {
-                try? await client?.setHidConnected(false)
-            }
-
-            kvmDeviceManager.disconnectFromDevice()
-            inputManager.setGLKVMClient(nil)
-            inputManager.stopFullInputCapture()
-            isConnected = false
-            showingConnections = true
+            endSession()
         } else if let device = selectedDevice {
             connectToDevice(device)
         }
+    }
+
+    /// Closes the current session completely: video, HID, the device client and input capture.
+    private func endSession() {
+        webRTCManager.disconnect()
+
+        let client = kvmDeviceManager.glkvmClient
+        Task {
+            try? await client?.setHidConnected(false)
+        }
+
+        kvmDeviceManager.disconnectFromDevice()
+        inputManager.setGLKVMClient(nil)
+        inputManager.stopFullInputCapture()
+        isConnected = false
+        showingConnections = true
     }
     
     @MainActor

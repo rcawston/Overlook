@@ -372,6 +372,12 @@ class MenuBarAgent: NSObject, ObservableObject {
                 let connected = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
                 await finishSessionConnect(connected)
             } catch let mismatch as DeviceCertificateMismatch {
+                // The certificate at this address can no longer be trusted: end a session that is
+                // still open to it, as Disconnect does. A session to another device stays.
+                if let connected = kvmDeviceManager.connectedDevice,
+                   connected.host == device.host, connected.port == device.port {
+                    disconnectSession()
+                }
                 // Retries with the same password once the user trusts the new certificate.
                 guard confirmTrustingNewCertificate(mismatch) else { return }
                 continue
