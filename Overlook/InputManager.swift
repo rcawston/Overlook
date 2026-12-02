@@ -12,11 +12,14 @@ extension Notification.Name {
 
 @MainActor
 class InputManager: ObservableObject {
+    let inputSources = InputSourceSwitcher()
     private var webRTCManager: WebRTCManager?
     private var glkvmClient: GLKVMClient?
     private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
     private var glkvmWebSocketWatchTask: Task<Void, Never>?
     private var keyEventMonitor: Any?
+    // A key released after the input menu closes belongs to the remote only if its press was captured.
+    private var capturedKeyDowns: Set<UInt16> = []
     private var mouseEventMonitor: Any?
     private var isCapturing = false
     private var mouseModeRefreshTask: Task<Void, Never>?
@@ -92,6 +95,9 @@ class InputManager: ObservableObject {
 
     func setup(with webRTCManager: WebRTCManager) {
         self.webRTCManager = webRTCManager
+#if canImport(WebRTC)
+        inputSources.hasVideoActivity = { [weak webRTCManager] in webRTCManager?.hasRecentVideoActivity ?? false }
+#endif
         // A lost or restarted stream may swallow releases (the video view is torn down).
         webRTCConnectionCancellable = webRTCManager.$isConnected
             .removeDuplicates()
@@ -107,6 +113,10 @@ class InputManager: ObservableObject {
     func setGLKVMClient(_ client: GLKVMClient?) {
         let isNewClient = client !== glkvmClient
         let isSameDevice = Self.isSameDevice(client, glkvmClient)
+        if isNewClient {
+            inputSources.connect(client)
+            capturedKeyDowns.removeAll()
+        }
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         glkvmClient = client
@@ -136,6 +146,7 @@ class InputManager: ObservableObject {
                 let config = try await client.getSystemConfig()
                 await MainActor.run {
                     guard let self, self.glkvmClient === client else { return }
+                    self.inputSources.portNames = config.portNames ?? []
                     self.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
                 }
             } catch {
@@ -310,6 +321,7 @@ class InputManager: ObservableObject {
     func releaseHeldInput() -> Task<Void, Never>? {
         let keyCodes = Array(heldKeyCodes.reversed())
         let buttons = heldMouseButtons
+        capturedKeyDowns.removeAll()
         heldKeyCodes.removeAll()
         heldMouseButtons.removeAll()
         suppressedKeyUps.removeAll()
@@ -392,6 +404,16 @@ class InputManager: ObservableObject {
             // Decide before handling: a local shortcut such as ⌘⇧M stops capture while it
             // handles its own event, which must still be consumed and not reach the menu.
             let wasCapturing = self.isKeyboardCaptureEnabled
+            if wasCapturing && self.inputSources.supportsSwitching {
+                if event.type == .keyUp {
+                    guard self.capturedKeyDowns.remove(event.keyCode) != nil else { return event }
+                } else if self.inputSources.isMenuOpen || self.inputSources.notice != nil ||
+                            (NSApp.keyWindow?.firstResponder as? NSPopUpButton)?.identifier == InputSourceMenu.buttonIdentifier {
+                    return event
+                } else if event.type == .keyDown {
+                    self.capturedKeyDowns.insert(event.keyCode)
+                }
+            }
             self.handleKeyEvent(event)
             return wasCapturing ? nil : event
         }
@@ -1084,7 +1106,10 @@ class InputManager: ObservableObject {
     private func watchGLKVMWebSocket(_ ws: GLKVMClient.WebSocketClient) {
         glkvmWebSocketWatchTask?.cancel()
         glkvmWebSocketWatchTask = Task { [weak self] in
-            for await _ in ws.events {}
+            for await event in ws.events {
+                guard !Task.isCancelled, let self, self.glkvmWebSocketClient === ws else { return }
+                self.inputSources.receive(event)
+            }
             guard !Task.isCancelled, let self, self.glkvmWebSocketClient === ws else { return }
             self.glkvmWebSocketWatchTask = nil
             self.stopMouseMoveSender()

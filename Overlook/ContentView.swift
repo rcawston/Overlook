@@ -134,6 +134,7 @@ struct ContentView: View {
         ZStack(alignment: .trailing) {
             if isFullscreen {
                 VideoSurfaceView(
+                    inputSources: inputManager.inputSources,
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
@@ -147,6 +148,7 @@ struct ContentView: View {
                 .allowsHitTesting(!showingSettings)
             } else {
                 VideoSurfaceView(
+                    inputSources: inputManager.inputSources,
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
@@ -192,6 +194,8 @@ struct ContentView: View {
                                 Image(systemName: "personalhotspot")
                             }
                             .help("Connections")
+
+                            InputSourceMenu(switcher: inputManager.inputSources)
 
                             Button(action: { fitWindowToGuest() }) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -303,6 +307,7 @@ struct ContentView: View {
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, isCleanView: $isCleanView))
         .background(WindowTitleSetter(title: windowTitle, isTitleHidden: isCleanView))
         .background(WindowReferenceSetter(window: $windowRef))
+        .modifier(InputSourceAlerts(switcher: inputManager.inputSources))
         .focusedSceneValue(\.cleanView, focusedCleanViewBinding)
         .focusedSceneValue(\.viewOnlyMode, focusedViewOnlyBinding)
         .preferredColorScheme(preferredColorScheme)
@@ -456,6 +461,8 @@ struct ContentView: View {
                     Image(systemName: "personalhotspot")
                 }
                 .help("Connections")
+
+                InputSourceMenu(switcher: inputManager.inputSources)
 
                 Button(action: { fitWindowToGuest() }) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")

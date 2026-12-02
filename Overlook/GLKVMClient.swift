@@ -9,6 +9,21 @@ struct GLKVMResponse<Result: Decodable>: Decodable {
 
 struct GLKVMEmptyResult: Decodable {}
 
+struct GLKVMSwitchState: Decodable {
+    struct Summary: Decodable {
+        let activePort: Int
+
+        enum CodingKeys: String, CodingKey {
+            case activePort = "active_port"
+        }
+    }
+
+    struct Video: Decodable { let links: [Bool] }
+
+    let summary: Summary
+    let video: Video?
+}
+
 struct GLKVMInitStatus: Decodable {
     let countryCode: String
     let isInited: Bool
@@ -29,6 +44,7 @@ struct GLKVMSystemConfigShortcut: Codable, Hashable {
 }
 
 struct GLKVMSystemConfig: Codable, Hashable {
+    var portNames: [String?]?
     var shortcuts: [GLKVMSystemConfigShortcut]
     var orientation: Int
     var streamQuality: Int
@@ -69,7 +85,13 @@ struct GLKVMSystemConfig: Codable, Hashable {
         case videoProcessing = "video_processing"
     }
 
+    private enum ReadOnlyKeys: String, CodingKey {
+        case portNames = "port_names"
+    }
+
     init(from decoder: Decoder) throws {
+        let readOnly = try decoder.container(keyedBy: ReadOnlyKeys.self)
+        portNames = try? readOnly.decode([String?].self, forKey: .portNames)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         shortcuts = (try? container.decode([GLKVMSystemConfigShortcut].self, forKey: .shortcuts)) ?? []
         orientation = (try? container.decode(Int.self, forKey: .orientation)) ?? 0
@@ -236,6 +258,7 @@ final class GLKVMClient {
         case invalidURL
         case httpError(statusCode: Int, body: String?)
         case decodingFailed
+        case requestRejected
     }
 
     let baseURL: URL
@@ -547,6 +570,8 @@ extension GLKVMClient.ClientError: CustomStringConvertible {
             return "invalidURL"
         case .decodingFailed:
             return "decodingFailed"
+        case .requestRejected:
+            return "Request rejected by the KVM"
         case .httpError(let statusCode, let body):
             if let body, !body.isEmpty {
                 return "httpError(\(statusCode)): \(body)"
@@ -795,6 +820,26 @@ extension GLKVMClient {
 }
 
 extension GLKVMClient {
+    func getSwitchState() async throws -> GLKVMSwitchState {
+        let response = try await request(
+            method: "GET",
+            path: "api/switch",
+            responseType: GLKVMResponse<GLKVMSwitchState>.self
+        )
+        guard response.ok else { throw ClientError.requestRejected }
+        return response.result
+    }
+
+    func setActiveInput(_ port: Int) async throws {
+        let response = try await request(
+            method: "POST",
+            path: "api/switch/set_active",
+            query: [URLQueryItem(name: "port", value: String(port))],
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+        guard response.ok else { throw ClientError.requestRejected }
+    }
+
     func getMsdState() async throws -> GLKVMJSONObject {
         let response = try await request(
             method: "GET",

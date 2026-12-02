@@ -12,6 +12,7 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var ocrManager: OCRManager
 
+    @ObservedObject var inputSources: InputSourceSwitcher
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
     @Binding var isShowingOCRResult: Bool
@@ -93,7 +94,7 @@ struct VideoSurfaceView: View {
                     .background(.ultraThinMaterial)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .padding()
-                } else {
+                } else if !inputSources.supportsSwitching || (inputSources.switchingTo == nil && !inputSources.noHDMISignal) {
                     Text("No Video Stream")
                         .foregroundColor(.white)
                 }
@@ -142,7 +143,18 @@ struct VideoSurfaceView: View {
                 }
 
                 let isConnecting = webRTCManager.isConnecting || isReconnecting
-                if isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
+                let showInputStatus = inputSources.supportsSwitching && !inputManager.isGLKVMWebSocketLost &&
+                    !isConnecting && webRTCManager.connectFailureMessage == nil
+                if showInputStatus, let port = inputSources.switchingTo {
+                    ProgressView("Switching to \(inputSources.displayName(for: port))…")
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                } else if showInputStatus, inputSources.noHDMISignal, let port = inputSources.activePort, webRTCManager.isConnected {
+                    Text("No HDMI signal from \(inputSources.displayName(for: port))")
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .allowsHitTesting(false)
+                } else if isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
                     VStack(spacing: 10) {
                         Text(isConnecting ? "Connecting…" : "Connection Lost")
                             .font(.headline)
