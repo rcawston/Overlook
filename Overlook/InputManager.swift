@@ -18,6 +18,7 @@ class InputManager: ObservableObject {
     private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
     private var glkvmWebSocketWatchTask: Task<Void, Never>?
     private var keyEventMonitor: Any?
+    // A key released after the input menu closes belongs to the remote only if its press was captured.
     private var capturedKeyDowns: Set<UInt16> = []
     private var mouseEventMonitor: Any?
     private var isCapturing = false
@@ -320,6 +321,7 @@ class InputManager: ObservableObject {
     func releaseHeldInput() -> Task<Void, Never>? {
         let keyCodes = Array(heldKeyCodes.reversed())
         let buttons = heldMouseButtons
+        capturedKeyDowns.removeAll()
         heldKeyCodes.removeAll()
         heldMouseButtons.removeAll()
         suppressedKeyUps.removeAll()
