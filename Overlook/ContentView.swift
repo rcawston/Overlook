@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var isShowingOCRResult = false
     @State private var showingSettings = false
     @State private var powerControls: ATXPower?
+    @State private var mediaLibrary: MediaLibrary?
     @State private var selectedText = ""
 
     @State private var showingManualConnect = false
@@ -228,6 +229,15 @@ struct ContentView: View {
         .onChange(of: showingManualConnect || showingPasswordPrompt || isShowingOCRResult) { _, _ in
             updateInputCaptureForUIOverlays()
         }
+        .onChange(of: mediaLibrary?.id) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: mediaLibrary?.active) { _, active in
+            if active == false {
+                mediaLibrary?.close()
+                mediaLibrary = nil
+            }
+        }
         .onChange(of: powerControls?.id) { _, _ in
             updateInputCaptureForUIOverlays()
         }
@@ -311,6 +321,9 @@ struct ContentView: View {
         content
         .sheet(isPresented: $showingSettings) {
             WebUISettingsPanel(isPresented: $showingSettings)
+        }
+        .sheet(item: $mediaLibrary) { library in
+            VirtualMediaPanel(library: library)
         }
         .sheet(item: $powerControls) { control in
             ATXPowerSheet(control: control)
@@ -419,7 +432,7 @@ struct ContentView: View {
             connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting,
             devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
             selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
-            canOpenPower: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
+            canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
                 && !isReconnecting && !isViewOnly && !showingSettings && !showingConnections
         ) { action in
             switch action {
@@ -428,6 +441,7 @@ struct ContentView: View {
             case .clean: isCleanView = true
             case .copyText: toggleOCR()
             case .viewOnly: setViewOnly(!isViewOnly)
+            case .media: openMediaLibrary()
             case .power: openPowerControls()
             case .settings: openSettings()
             }
@@ -471,8 +485,20 @@ struct ContentView: View {
 
     private func openSettings() {
         guard !showingManualConnect, !showingPasswordPrompt, !isShowingOCRResult,
-              powerControls == nil, !isConnecting else { return }
+              powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
         showingSettings = true
+    }
+
+    private func openMediaLibrary() {
+        let manager = kvmDeviceManager
+        let input = inputManager
+        guard !input.isViewOnly, !isReconnecting, let device = manager.connectedDevice,
+              let client = manager.glkvmClient, powerControls == nil, mediaLibrary == nil else { return }
+        let deviceID = device.id
+        input.releaseExclusiveControl()
+        mediaLibrary = MediaLibrary(target: device.name, client: client) {
+            manager.connectedDevice?.id == deviceID && manager.glkvmClient === client && !input.isViewOnly
+        }
     }
 
     private func openPowerControls() {
@@ -719,7 +745,7 @@ struct ContentView: View {
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
         let overlayOpen = showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
-            isShowingOCRResult || powerControls != nil || inputManager.pasteErrorMessage != nil
+            isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
         if inputManager.usesExclusiveKeyboard {
             if overlayOpen { inputManager.releaseExclusiveControl() }
             isInputCapturePausedForUI = false

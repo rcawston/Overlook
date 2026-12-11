@@ -8,9 +8,9 @@ struct ContentControlBar: View {
         init(width: CGFloat) {
             // Reserve space for the traffic lights, the device name and live statistics.
             switch width {
-            case 1020...: self = .labeled
+            case 1060...: self = .labeled
             case 740...: self = .compact
-            case 520...: self = .icons
+            case 570...: self = .icons
             case 380...: self = .menu
             default: self = .minimal
             }
@@ -18,7 +18,7 @@ struct ContentControlBar: View {
     }
 
     enum Action: CaseIterable {
-        case devices, fit, clean, copyText, viewOnly, power, settings
+        case devices, fit, clean, copyText, viewOnly, media, power, settings
 
         var title: String {
             switch self {
@@ -27,6 +27,7 @@ struct ContentControlBar: View {
             case .clean: "Clean View"
             case .copyText: "Copy Text"
             case .viewOnly: "View Only"
+            case .media: "Virtual Media"
             case .power: "Power Controls"
             case .settings: "Settings"
             }
@@ -39,6 +40,7 @@ struct ContentControlBar: View {
             case .clean: "rectangle.dashed"
             case .copyText: "text.viewfinder"
             case .viewOnly: "eye"
+            case .media: "externaldrive"
             case .power: "power"
             case .settings: "gearshape"
             }
@@ -54,7 +56,7 @@ struct ContentControlBar: View {
     let canFit: Bool
     let selectingText: Bool
     let viewOnly: Bool
-    let canOpenPower: Bool
+    let canOpenDeviceTools: Bool
     let perform: (Action) -> Void
 
     var body: some View {
@@ -76,6 +78,7 @@ struct ContentControlBar: View {
                         divider
                         control(.viewOnly)
                     }
+                    cluster { control(.media) }
                     cluster { control(.power) }
                     cluster { control(.settings) }
                 }
@@ -107,7 +110,7 @@ struct ContentControlBar: View {
         case .fit: canFit
         case .clean: !fullscreen
         case .copyText, .viewOnly: connected
-        case .power: canOpenPower
+        case .media, .power: canOpenDeviceTools
         case .settings: !connecting
         }
     }
@@ -128,6 +131,7 @@ struct ContentControlBar: View {
         case .clean: "Hide window controls. Press ⌃⌘C to restore them."
         case .copyText: selectingText ? "Stop selecting text" : "Select text on the remote screen to copy it to your Mac"
         case .viewOnly: viewOnly ? "Resume keyboard and mouse control (⇧⌘M)" : "Pause keyboard and mouse control (⇧⌘M)"
+        case .media: viewOnly ? "Switch to Control to use Virtual Media" : "Virtual Media · Share files or mount a disk image"
         case .power: viewOnly ? "Switch to Control to use ATX power" : "Open power and restart controls"
         case .settings: "Settings (⌘,)"
         }
@@ -172,7 +176,7 @@ struct ContentControlBar: View {
         Menu {
             ForEach(Action.allCases, id: \.self) { action in
                 if action != .clean || !fullscreen {
-                    if action == .fit || action == .copyText || action == .power { Divider() }
+                    if action == .fit || action == .copyText || action == .media || action == .power { Divider() }
                     Button {
                         perform(action)
                     } label: {

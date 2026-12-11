@@ -33,6 +33,8 @@
 		01000030 /* RemoteKeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* RemoteKeyboardShortcuts.swift */; };
 		01000031 /* ExclusiveKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ExclusiveKeyboard.swift */; };
 		01000032 /* ATXPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000032 /* ATXPower.swift */; };
+		01000033 /* VirtualMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000033 /* VirtualMedia.swift */; };
+		01000034 /* VirtualMediaPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000034 /* VirtualMediaPanel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -66,6 +68,8 @@
 		02000030 /* RemoteKeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeyboardShortcuts.swift; sourceTree = "<group>"; };
 		02000031 /* ExclusiveKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusiveKeyboard.swift; sourceTree = "<group>"; };
 		02000032 /* ATXPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATXPower.swift; sourceTree = "<group>"; };
+		02000033 /* VirtualMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMedia.swift; sourceTree = "<group>"; };
+		02000034 /* VirtualMediaPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMediaPanel.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -113,6 +117,8 @@
 				02000030 /* RemoteKeyboardShortcuts.swift */,
 				02000031 /* ExclusiveKeyboard.swift */,
 				02000032 /* ATXPower.swift */,
+				02000033 /* VirtualMedia.swift */,
+				02000034 /* VirtualMediaPanel.swift */,
 				02000008 /* OCRManager.swift */,
 				02000009 /* KVMDeviceManager.swift */,
 				02000012 /* HardwareControlManager.swift */,
@@ -228,6 +234,8 @@
 				01000030 /* RemoteKeyboardShortcuts.swift in Sources */,
 				01000031 /* ExclusiveKeyboard.swift in Sources */,
 				01000032 /* ATXPower.swift in Sources */,
+				01000033 /* VirtualMedia.swift in Sources */,
+				01000034 /* VirtualMediaPanel.swift in Sources */,
 				01000008 /* OCRManager.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
 				01000012 /* HardwareControlManager.swift in Sources */,
