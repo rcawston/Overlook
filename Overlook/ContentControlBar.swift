@@ -8,9 +8,9 @@ struct ContentControlBar: View {
         init(width: CGFloat) {
             // Reserve space for the traffic lights, the device name and live statistics.
             switch width {
-            case 1060...: self = .labeled
-            case 740...: self = .compact
-            case 570...: self = .icons
+            case 1140...: self = .labeled
+            case 790...: self = .compact
+            case 620...: self = .icons
             case 380...: self = .menu
             default: self = .minimal
             }
@@ -18,7 +18,7 @@ struct ContentControlBar: View {
     }
 
     enum Action: CaseIterable {
-        case devices, fit, clean, copyText, viewOnly, media, power, settings
+        case devices, fit, clean, copyText, viewOnly, audio, media, power, settings
 
         var title: String {
             switch self {
@@ -27,6 +27,7 @@ struct ContentControlBar: View {
             case .clean: "Clean View"
             case .copyText: "Copy Text"
             case .viewOnly: "View Only"
+            case .audio: "Audio"
             case .media: "Virtual Media"
             case .power: "Power Controls"
             case .settings: "Settings"
@@ -40,6 +41,7 @@ struct ContentControlBar: View {
             case .clean: "rectangle.dashed"
             case .copyText: "text.viewfinder"
             case .viewOnly: "eye"
+            case .audio: "speaker.wave.2"
             case .media: "externaldrive"
             case .power: "power"
             case .settings: "gearshape"
@@ -56,6 +58,7 @@ struct ContentControlBar: View {
     let canFit: Bool
     let selectingText: Bool
     let viewOnly: Bool
+    let microphoneOn: Bool
     let canOpenDeviceTools: Bool
     let perform: (Action) -> Void
 
@@ -78,7 +81,7 @@ struct ContentControlBar: View {
                         divider
                         control(.viewOnly)
                     }
-                    cluster { control(.media) }
+                    cluster { control(.audio); divider; control(.media) }
                     cluster { control(.power) }
                     cluster { control(.settings) }
                 }
@@ -109,6 +112,7 @@ struct ContentControlBar: View {
         case .devices: true
         case .fit: canFit
         case .clean: !fullscreen
+        case .audio: connected && !connecting
         case .copyText, .viewOnly: connected
         case .media, .power: canOpenDeviceTools
         case .settings: !connecting
@@ -120,6 +124,7 @@ struct ContentControlBar: View {
         case .devices: devicesOpen
         case .copyText: selectingText
         case .viewOnly: viewOnly
+        case .audio: microphoneOn
         default: false
         }
     }
@@ -131,6 +136,7 @@ struct ContentControlBar: View {
         case .clean: "Hide window controls. Press ⌃⌘C to restore them."
         case .copyText: selectingText ? "Stop selecting text" : "Select text on the remote screen to copy it to your Mac"
         case .viewOnly: viewOnly ? "Resume keyboard and mouse control (⇧⌘M)" : "Pause keyboard and mouse control (⇧⌘M)"
+        case .audio: microphoneOn ? "Audio controls · Microphone on" : "Audio controls · Sound and microphone"
         case .media: viewOnly ? "Switch to Control to use Virtual Media" : "Virtual Media · Share files or mount a disk image"
         case .power: viewOnly ? "Switch to Control to use ATX power" : "Open power and restart controls"
         case .settings: "Settings (⌘,)"
@@ -149,7 +155,7 @@ struct ContentControlBar: View {
                     Circle().fill(connecting || reconnecting ? Color.orange : .green)
                         .frame(width: 7, height: 7)
                 } else {
-                    Image(systemName: action == .viewOnly && active ? "eye.fill" : action.symbol)
+                    Image(systemName: action == .audio && microphoneOn ? "mic.fill" : action == .viewOnly && active ? "eye.fill" : action.symbol)
                         .font(.system(size: 13, weight: .medium))
                         .frame(width: 16)
                 }
@@ -222,5 +228,65 @@ struct ContentControlBar: View {
                 .opacity(enabled ? 1 : 0.38)
                 .onHover { hovered = $0 }
         }
+    }
+}
+
+struct QuickAudioPanel: View {
+    @ObservedObject var manager: WebRTCManager
+    let device: KVMDevice
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Audio", systemImage: "speaker.wave.2.fill").font(.title2.bold())
+            ConnectionAudioToggle(title: "Play remote sound", manager: manager, device: device, microphone: false)
+            PlaybackVolumeControl(manager: manager, device: device)
+            Divider()
+            ConnectionAudioToggle(title: "Share Mac microphone", manager: manager, device: device, microphone: true)
+            Text("These settings are remembered for \(device.name).")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let notice = manager.audioNotice {
+                Text(notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if manager.updatingAudio { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .toggleStyle(.switch).padding(24).frame(width: 350)
+    }
+
+}
+
+struct ConnectionAudioToggle: View {
+    let title: String
+    @ObservedObject var manager: WebRTCManager
+    let device: KVMDevice?
+    let microphone: Bool
+
+    var body: some View {
+        Toggle(title, isOn: Binding(get: {
+            let preferences = manager.audioPreferences(for: device)
+            return microphone ? preferences.microphone : preferences.playback
+        }, set: { enabled in Task { await manager.setAudio(microphone: microphone, enabled: enabled, for: device) } }))
+        .disabled(manager.updatingAudio || manager.isConnecting)
+    }
+}
+
+struct PlaybackVolumeControl: View {
+    @ObservedObject var manager: WebRTCManager
+    let device: KVMDevice?
+
+    var body: some View {
+        let preferences = manager.audioPreferences(for: device)
+        HStack {
+            Image(systemName: "speaker.fill").accessibilityHidden(true)
+            Slider(value: Binding(get: { manager.audioPreferences(for: device).volume }, set: { manager.setPlaybackVolume($0, for: device) }),
+                   in: 0...1)
+                .accessibilityLabel("Remote playback volume")
+            Text(preferences.volume.formatted(.percent)).monospacedDigit().frame(minWidth: 42, alignment: .trailing)
+        }
+        .disabled(!preferences.playback)
     }
 }

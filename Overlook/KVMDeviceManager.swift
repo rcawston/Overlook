@@ -628,6 +628,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         var current = readPersistedDevices()
         current.removeAll { $0.host == host && $0.port == port }
         writePersistedDevices(current)
+        deviceDefaults.removeObject(forKey: device.audioPreferenceKey)
 
         let key = credentialKey(host: host, port: port)
         Task.detached {
@@ -989,9 +990,15 @@ struct KVMDevice: Identifiable, Codable {
             ?? devices.first
     }
     
+    func matches(host: String, port: Int) -> Bool {
+        self.port == port && self.host.caseInsensitiveCompare(host) == .orderedSame
+    }
+
     var connectionString: String {
         return "\(host):\(port)"
     }
+
+    var audioPreferenceKey: String { "overlook.audio.connection.v1.\(connectionString.lowercased())" }
 
     var httpScheme: String {
         GLKVMClient.defaultHTTPScheme(for: port)
@@ -1017,6 +1024,24 @@ extension KVMDevice: Hashable {
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+    }
+}
+
+struct ConnectionAudioPreferences: Codable, Equatable {
+    var playback = false
+    var microphone = false
+    var volume = 1.0
+
+    static func load(for device: KVMDevice, from defaults: UserDefaults) -> Self {
+        guard let data = defaults.data(forKey: device.audioPreferenceKey),
+              var preferences = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        preferences.volume = min(1, max(0, preferences.volume))
+        return preferences
+    }
+
+    func save(for device: KVMDevice, in defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: device.audioPreferenceKey)
     }
 }
 

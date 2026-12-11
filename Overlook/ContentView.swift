@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var isCleanView = false
     @State private var isShowingOCRResult = false
     @State private var showingSettings = false
+    @State private var showingAudio = false
     @State private var powerControls: ATXPower?
     @State private var mediaLibrary: MediaLibrary?
     @State private var selectedText = ""
@@ -230,6 +231,8 @@ struct ContentView: View {
             let device = kvmDeviceManager.connectedDevice
             sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
         }
+        .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
         .onChange(of: showingSettings) { _, _ in
             updateInputCaptureForUIOverlays()
         }
@@ -328,8 +331,13 @@ struct ContentView: View {
 
     private func sessionPresentations(_ content: some View) -> some View {
         content
+        .sheet(isPresented: $showingAudio) {
+            if let device = kvmDeviceManager.connectedDevice {
+                QuickAudioPanel(manager: webRTCManager, device: device)
+            }
+        }
         .sheet(isPresented: $showingSettings) {
-            WebUISettingsPanel(isPresented: $showingSettings)
+            WebUISettingsPanel(isPresented: $showingSettings, audioDevice: kvmDeviceManager.connectedDevice ?? selectedDevice)
         }
         .sheet(item: $mediaLibrary) { library in
             VirtualMediaPanel(library: library)
@@ -442,6 +450,7 @@ struct ContentView: View {
             connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting || sessionRecovery.phase == .attempting,
             devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
             selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
+            microphoneOn: webRTCManager.micEnabled,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
                 && !isReconnecting && !isViewOnly && !showingSettings && !showingConnections
         ) { action in
@@ -451,6 +460,7 @@ struct ContentView: View {
             case .clean: isCleanView = true
             case .copyText: toggleOCR()
             case .viewOnly: setViewOnly(!isViewOnly)
+            case .audio: showingAudio = true
             case .media: openMediaLibrary()
             case .power: openPowerControls()
             case .settings: openSettings()
@@ -789,7 +799,7 @@ struct ContentView: View {
     @MainActor
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
-        let overlayOpen = showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
+        let overlayOpen = showingAudio || showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
             isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
         if inputManager.usesExclusiveKeyboard {
             if overlayOpen { inputManager.releaseExclusiveControl() }

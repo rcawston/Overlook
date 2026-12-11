@@ -33,6 +33,20 @@ struct DeviceSelectionTests {
         let suite = "Overlook.DeviceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let freshAudio = ConnectionAudioPreferences()
+        precondition(!freshAudio.playback && !freshAudio.microphone && freshAudio.volume == 1)
+        precondition(ConnectionAudioPreferences.load(for: second, from: defaults) == freshAudio)
+        let rememberedAudio = ConnectionAudioPreferences(playback: true, microphone: true, volume: 0.37)
+        rememberedAudio.save(for: second, in: defaults)
+        let sameAddress = device("another-id", second.host.uppercased())
+        precondition(ConnectionAudioPreferences.load(for: sameAddress, from: UserDefaults(suiteName: suite)!) == rememberedAudio)
+        precondition(ConnectionAudioPreferences.load(for: otherPort, from: defaults) == freshAudio)
+        precondition(ConnectionAudioPreferences.load(for: first, from: defaults) == freshAudio)
+        let silent = ConnectionAudioPreferences(playback: false, microphone: false, volume: 0)
+        silent.save(for: second, in: defaults)
+        precondition(ConnectionAudioPreferences.load(for: renamed, from: defaults) == silent)
+        defaults.set(Data("invalid".utf8), forKey: first.audioPreferenceKey)
+        precondition(ConnectionAudioPreferences.load(for: first, from: defaults) == freshAudio)
         let manager = KVMDeviceManager(deviceDefaults: defaults)
         manager.connectedDevice = first
         manager.availableDevices = [first, discovered]

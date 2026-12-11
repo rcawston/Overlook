@@ -63,6 +63,7 @@ struct WebUISettingsPanel: View {
     @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
 
     @Binding var isPresented: Bool
+    let audioDevice: KVMDevice?
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
@@ -667,17 +668,27 @@ struct WebUISettingsPanel: View {
 
     @ViewBuilder private var audioPage: some View {
         Section("Listen on this Mac") {
-            Toggle("Play remote audio", isOn: $webRTCManager.audioEnabled)
+            ConnectionAudioToggle(title: "Play remote audio", manager: webRTCManager, device: audioDevice, microphone: false)
+            PlaybackVolumeControl(manager: webRTCManager, device: audioDevice)
             audioPicker("Output", $audioOutputDeviceUID, audioOutputDevices)
         }
         Section("Send to the remote computer") {
-            Toggle("Share microphone", isOn: $webRTCManager.micEnabled)
+            if let notice = webRTCManager.audioNotice { Text(notice).foregroundStyle(.secondary) }
+            ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: audioDevice, microphone: true)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
         }
         Section {
-            Text(connected ? "Reconnect the stream to apply audio changes. Video will briefly pause." :
-                    "These choices take effect when the stream connects.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let audioDevice {
+                Text("Sound, volume and microphone sharing are remembered for \(audioDevice.name).")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("These choices apply to the next KVM you connect to during this session.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if connected {
+                Text("Reconnect after choosing a different input or output device.")
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Refresh Devices") { refreshAudioDevices() }
                 Spacer()
