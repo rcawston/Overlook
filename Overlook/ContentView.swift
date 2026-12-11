@@ -241,6 +241,7 @@ struct ContentView: View {
             sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
         }
         .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: isOCRModeEnabled) { _, _ in updateInputCaptureForUIOverlays() }
         .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
         .onChange(of: showingSettings) { _, _ in
             updateInputCaptureForUIOverlays()
@@ -323,10 +324,9 @@ struct ContentView: View {
             guard windowRef?.isKeyWindow == true else { return }
             openSettings()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .overlookToggleCopyMode)) { _ in
-            Task { @MainActor in
-                isOCRModeEnabled.toggle()
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .overlookSelectTextToCopy)) { note in
+            guard let window = note.object as? NSWindow, windowRef === window, canSelectScreenText else { return }
+            isOCRModeEnabled = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .overlookToggleCleanView)) { note in
             toggleCleanViewFromShortcut(note)
@@ -345,7 +345,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingSettings) {
             WebUISettingsPanel(isPresented: $showingSettings, page: $settingsPage,
-                               audioDevice: kvmDeviceManager.connectedDevice ?? selectedDevice) {
+                               settingsDevice: kvmDeviceManager.connectedDevice ?? selectedDevice) {
                 showingConnections = true
                 showingSettings = false
             }
@@ -356,7 +356,9 @@ struct ContentView: View {
         .sheet(item: $powerControls) { control in
             ATXPowerSheet(control: control)
         }
-        .sheet(isPresented: $isShowingOCRResult) {
+        .sheet(isPresented: $isShowingOCRResult, onDismiss: {
+            isOCRModeEnabled = false
+        }) {
             OCRResultView(selectedText: $selectedText)
         }
         .sheet(isPresented: $showingManualConnect) {
@@ -454,11 +456,15 @@ struct ContentView: View {
     }
 
     private var viewerToolbar: some View {
-        ContentControlBar(
+        let client = kvmDeviceManager.glkvmClient
+        return ContentControlBar(
             layout: toolbarLayout, fullscreen: isFullscreen,
             connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting || sessionRecovery.phase == .attempting,
             devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
             selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
+            canTypeClipboard: canSelectScreenText && !isOCRModeEnabled && inputManager.canTypeMacClipboard,
+            canCopyScreenText: canSelectScreenText,
+            shortcuts: inputManager.remoteKeyboardShortcuts,
             microphoneOn: webRTCManager.micEnabled,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
                 && !isReconnecting && !isViewOnly && !showingSettings && !showingConnections
@@ -467,7 +473,12 @@ struct ContentView: View {
             case .devices: showingConnections.toggle()
             case .fit: fitWindowToGuest()
             case .clean: isCleanView = true
-            case .copyText: toggleOCR()
+            case .typeClipboard:
+                if let client, let window = windowRef, canSelectScreenText, !isOCRModeEnabled {
+                    inputManager.typeMacClipboard(in: window, to: client)
+                }
+            case .copyText:
+                if canSelectScreenText { isOCRModeEnabled.toggle() }
             case .viewOnly: setViewOnly(!isViewOnly)
             case .audio: showingAudio = true
             case .media: openMediaLibrary()
@@ -750,9 +761,14 @@ struct ContentView: View {
         }
     }
     
-    @MainActor
-    private func toggleOCR() {
-        isOCRModeEnabled.toggle()
+    private var hasViewerOverlay: Bool {
+        showingAudio || showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
+            isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
+    }
+
+    private var canSelectScreenText: Bool {
+        isConnected && webRTCManager.isConnected && !isConnecting && !isReconnecting &&
+            !webRTCManager.isStreamStalled && !hasViewerOverlay
     }
 
     @MainActor
@@ -807,10 +823,11 @@ struct ContentView: View {
     @MainActor
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
-        let overlayOpen = showingAudio || showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
-            isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
+        let overlayOpen = hasViewerOverlay || isOCRModeEnabled
         if inputManager.usesExclusiveKeyboard {
-            if overlayOpen { inputManager.releaseExclusiveControl() }
+            if overlayOpen && (inputManager.hasExclusiveControl || inputManager.isPasteInProgress) {
+                inputManager.releaseHeldInput()
+            }
             isInputCapturePausedForUI = false
             pausedCaptureKeyboardWasEnabled = nil
             pausedCaptureMouseWasEnabled = nil

@@ -84,7 +84,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                 guard let self else { return }
                 self.currentDevice = device
                 self.isConnected = (device != nil)
-                self.inputManager.setPasteKeymap(device?.pasteKeymap)
+                self.inputManager.setKeyboardDevice(device)
                 self.updateStatusLabel()
                 self.updateStatusMenuItem()
                 self.updateDeviceMenu()
@@ -147,10 +147,9 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         menu?.addItem(NSMenuItem.separator())
         
-        // OCR toggle
-        let ocrItem = NSMenuItem(title: "Enable OCR", action: #selector(toggleOCR), keyEquivalent: "o")
+        // Screen text selection belongs to the viewer brought to the front.
+        let ocrItem = NSMenuItem(title: RemoteKeyboardAction.copyScreenText.title, action: #selector(copyScreenText), keyEquivalent: "")
         ocrItem.target = self
-        ocrItem.tag = 200
         menu?.addItem(ocrItem)
         
         menu?.addItem(NSMenuItem.separator())
@@ -545,12 +544,12 @@ class MenuBarAgent: NSObject, ObservableObject {
         kvmDeviceManager.scanForDevices()
     }
     
-    @objc private func toggleOCR() {
-        NotificationCenter.default.post(name: .overlookToggleCopyMode, object: nil)
-        
-        // Update menu item
-        if let ocrItem = menu?.items.first(where: { $0.tag == 200 }) {
-            ocrItem.title = ocrItem.title.contains("Enable") ? "Disable OCR" : "Enable OCR"
+    @objc private func copyScreenText() {
+        guard isConnected else { return }
+        showMainWindow()
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow else { return }
+            NotificationCenter.default.post(name: .overlookSelectTextToCopy, object: window)
         }
     }
     
@@ -675,18 +674,10 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     private func handleGlobalKeyEvent(_ event: NSEvent) {
-        guard event.modifierFlags.contains([.command, .shift]) else { return }
-        
-        switch event.keyCode {
-        case 9: // V key - Quick connect
-            showQuickConnect()
-        case 31: // O key - Toggle OCR
-            toggleOCR()
-        case 15: // R key - Scan devices
-            scanForDevices()
-        default:
-            break
-        }
+        guard !event.isARepeat, event.keyCode == 15,
+              event.modifierFlags.intersection([.command, .shift, .control, .option, .function]) == [.command, .shift]
+        else { return }
+        scanForDevices()
     }
     
     func updateConnectionStatus(_ connected: Bool, device: KVMDevice?) {

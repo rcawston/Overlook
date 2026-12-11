@@ -703,6 +703,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         if automaticallyConnects(to: device) { rememberAutomaticConnection(nil) }
         writePersistedDevices(current)
         deviceDefaults.removeObject(forKey: device.audioPreferenceKey)
+        deviceDefaults.removeObject(forKey: RemoteKeyboardShortcuts.connectionKey(device.connectionString))
 
         let key = credentialKey(host: host, port: port)
         Task.detached {

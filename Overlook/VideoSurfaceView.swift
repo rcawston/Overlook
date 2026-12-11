@@ -28,6 +28,8 @@ struct VideoSurfaceView: View {
     @State private var ocrDragStart: CGPoint?
     @State private var ocrDragCurrent: CGPoint?
     @State private var ocrRegionsTask: Task<Void, Never>?
+    @State private var selectionTask: Task<Void, Never>?
+    @State private var selectionMessage: String?
 
     private var ocrSelectionRect: CGRect? {
         guard let start = ocrDragStart, let current = ocrDragCurrent else { return nil }
@@ -147,6 +149,15 @@ struct VideoSurfaceView: View {
                                     ocrDragCurrent = nil
                                 }
                         )
+                    HStack(spacing: 10) {
+                        Label(selectionMessage ?? "Drag over text to copy", systemImage: "text.viewfinder")
+                        Button("Cancel") { isOCRModeEnabled = false }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .font(.callout).padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 
                 if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
@@ -205,6 +216,7 @@ struct VideoSurfaceView: View {
         .onDisappear {
             inputManager.releaseExclusiveControl()
             ocrRegionsTask?.cancel()
+            selectionTask?.cancel()
             ocrRegionsTask = nil
         }
     }
@@ -241,6 +253,8 @@ struct VideoSurfaceView: View {
     }
 
     private func setOCRMode(_ enabled: Bool) {
+        selectionTask?.cancel()
+        selectionMessage = nil
         webRTCManager.setFrameCaptureEnabled(enabled)
         if enabled {
             // OCR mode stops forwarding mouse events, so a button held now would never be released.
@@ -285,16 +299,8 @@ struct VideoSurfaceView: View {
         )
         let videoPoint = CGPoint(x: normalized.x, y: 1.0 - normalized.y)
 
-        Task {
-            do {
-                let text = try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame)
-                await MainActor.run {
-                    selectedText = text
-                    isShowingOCRResult = true
-                }
-            } catch {
-                print("OCR failed: \(error)")
-            }
+        recognizeSelection {
+            try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame)
         }
     }
 
@@ -325,15 +331,27 @@ struct VideoSurfaceView: View {
         let region = CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
         guard region.width > 0.001, region.height > 0.001 else { return }
 
-        Task {
+        recognizeSelection {
+            try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame)
+        }
+    }
+
+    private func recognizeSelection(_ recognize: @escaping @MainActor () async throws -> String) {
+        selectionTask?.cancel()
+        selectionMessage = "Reading selection…"
+        selectionTask = Task { @MainActor in
             do {
-                let text = try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame)
-                await MainActor.run {
-                    selectedText = text
-                    isShowingOCRResult = true
-                }
+                let text = try await recognize()
+                guard !Task.isCancelled, isOCRModeEnabled else { return }
+                guard !text.isEmpty else { throw OCRError.noTextFound }
+                selectionMessage = nil
+                selectedText = text
+                isShowingOCRResult = true
             } catch {
-                print("OCR failed: \(error)")
+                guard !Task.isCancelled, isOCRModeEnabled else { return }
+                selectionMessage = (error as? OCRError) == .noVideoFrame
+                    ? "Waiting for video. Select the text again."
+                    : "Couldn’t read this selection. Try a larger area."
             }
         }
     }

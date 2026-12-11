@@ -131,7 +131,10 @@ struct DeviceSelectionTests {
         precondition(next.takeStartupDevice() == nil)
         next.setAutomaticConnection(to: nil)
         precondition(launch().takeStartupDevice() == nil)
+        precondition(RemoteKeyboardShortcuts.save(nil, for: .paste, connection: lab.connectionString, in: defaults) == nil)
+        precondition(RemoteKeyboardShortcuts.load(for: lab.connectionString, from: defaults)[.paste] == nil)
         next.forgetDevice(lab)
+        precondition(RemoteKeyboardShortcuts.load(for: lab.connectionString, from: defaults)[.paste] == RemoteKeyboardAction.paste.defaultShortcut)
         precondition(launch().takeStartupDevice() == nil)
 
         // Migrate an existing installation with one saved KVM, including after a rename.

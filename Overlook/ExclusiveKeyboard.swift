@@ -5,7 +5,6 @@ import Carbon
 /// in AppKit's local monitor. Modified shortcuts have to arrive before macOS hotkeys.
 @MainActor
 final class ExclusiveKeyboard {
-    var pasteShortcut = ExclusivePasteShortcut()
     private weak var window: NSWindow?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -24,6 +23,10 @@ final class ExclusiveKeyboard {
     }
 
     var hasFocus: Bool {
+        Self.hasFocus(in: window)
+    }
+
+    static func hasFocus(in window: NSWindow?) -> Bool {
         guard let window else { return false }
         return NSApp.isActive && window.isKeyWindow && window.isVisible &&
             window.attachedSheet == nil && NSApp.modalWindow == nil
@@ -86,54 +89,48 @@ final class ExclusiveKeyboard {
     }
 }
 
-/// State belongs to one focused grab. A key-up can arrive through the local
-/// monitor after Command has already been released through the event tap.
-struct ExclusivePasteShortcut {
-    private static let shortcut = RemoteKeyboardShortcut(keyCode: UInt16(kVK_ANSI_V),
-                                                         modifiers: [.command, .shift])
-    private var consumedV = false
+/// Keep the key-down, repeats, and key-up of an explicitly local action together.
+struct ClipboardShortcutCapture {
+    private var consumedKeys: Set<UInt16> = []
     private var suspendedModifiers: [UInt16] = []
 
     enum Action: Equatable {
         case forward
         case consume
         case paste(release: [UInt16])
+        case selectText
     }
 
-    private static func modifier(for code: UInt16) -> NSEvent.ModifierFlags? {
+    static func modifier(for code: UInt16) -> NSEvent.ModifierFlags? {
         switch Int(code) {
         case kVK_Command, kVK_RightCommand: return .command
         case kVK_Shift, kVK_RightShift: return .shift
+        case kVK_Option, kVK_RightOption: return .option
+        case kVK_Control, kVK_RightControl: return .control
         default: return nil
         }
     }
 
     mutating func action(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags,
-                         isRepeat: Bool, held: [UInt16]) -> Action {
+                         isRepeat: Bool, held: [UInt16], shortcuts: RemoteKeyboardShortcuts) -> Action {
         if type == .flagsChanged, let index = suspendedModifiers.firstIndex(of: keyCode) {
-            // This side of Command or Shift was already released before typing.
             suspendedModifiers.remove(at: index)
             return .consume
         }
-        guard keyCode == Self.shortcut.keyCode else { return .forward }
-        if type == .keyUp, consumedV {
-            consumedV = false
-            return .consume
-        }
+        if type == .keyUp { return consumedKeys.remove(keyCode) != nil ? .consume : .forward }
         guard type == .keyDown else { return .forward }
-        if isRepeat { return consumedV ? .consume : .forward }
-        consumedV = false
-        guard !held.contains(keyCode), !flags.contains(.function),
-              Self.shortcut.matches(keyCode: keyCode, modifiers: flags) else { return .forward }
-
-        consumedV = true
+        if isRepeat { return consumedKeys.contains(keyCode) ? .consume : .forward }
+        consumedKeys.remove(keyCode)
+        guard !held.contains(keyCode), let action = shortcuts.action(forKeyCode: keyCode, modifiers: flags),
+              action.isClipboardAction else { return .forward }
+        consumedKeys.insert(keyCode)
+        if action == .copyScreenText { return .selectText }
         let modifiers = held.filter { Self.modifier(for: $0) != nil }
         suspendedModifiers.append(contentsOf: modifiers)
         return .paste(release: Array(modifiers.reversed()))
     }
 
-    /// Keep a physically held modifier usable for the next shortcut without
-    /// sending another press just because a paste finished.
+    /// Reassert modifiers still physically pressed when another key or click goes remote.
     mutating func resumeModifiers(flags: NSEvent.ModifierFlags) -> [UInt16] {
         defer { suspendedModifiers.removeAll() }
         return suspendedModifiers.filter { code in

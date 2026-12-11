@@ -5,7 +5,7 @@ import Combine
 import SwiftUI
 
 extension Notification.Name {
-    static let overlookToggleCopyMode = Notification.Name("overlook.toggleCopyMode")
+    static let overlookSelectTextToCopy = Notification.Name("overlook.selectTextToCopy")
     /// Posted with the event's window as object when ⌃⌘C is pressed during keyboard capture.
     static let overlookToggleCleanView = Notification.Name("overlook.toggleCleanView")
 }
@@ -27,9 +27,8 @@ class InputManager: ObservableObject {
         }
     }
     @Published var releaseKey = KeyboardRelease.selected(in: .standard) {
-        didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: "overlook.releaseKey") }
+        didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: KeyboardRelease.preferenceKey) }
     }
-
     var hasExclusiveControl: Bool { exclusiveKeyboard != nil }
 
     private var isCapturing = false
@@ -66,7 +65,10 @@ class InputManager: ObservableObject {
 
     /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
     private var pasteKeymap: String?
-    private var isPasteInProgress = false
+    @Published private(set) var isPasteInProgress = false
+    private var inputGeneration: UInt64 = 0
+    private var clipboardCapture = ClipboardShortcutCapture()
+    private var shortcutConnection: String?
     /// The device answers a print request only after typing it (about 80 characters per second)
     /// and cancels typing if the request times out, so long pastes are sent in chunks.
     private static let pasteChunkLength = 500
@@ -168,8 +170,13 @@ class InputManager: ObservableObject {
         }
     }
 
-    func setPasteKeymap(_ keymap: String?) {
-        pasteKeymap = keymap
+    func setKeyboardDevice(_ device: KVMDevice?) {
+        pasteKeymap = device?.pasteKeymap
+        let address = device?.connectionString.lowercased()
+        if shortcutConnection != address {
+            shortcutConnection = address
+            remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load(for: address)
+        }
     }
 
     /// Same host and port, so the new client continues the session with the same device.
@@ -317,6 +324,8 @@ class InputManager: ObservableObject {
     /// The returned task finishes once the releases were handed to the HID WebSocket.
     @discardableResult
     func releaseHeldInput() -> Task<Void, Never>? {
+        inputGeneration &+= 1
+        clipboardCapture = ClipboardShortcutCapture()
         if let keyboard = exclusiveKeyboard {
             keyboard.stop()
             exclusiveKeyboard = nil
@@ -426,28 +435,15 @@ class InputManager: ObservableObject {
         if hasExclusiveControl { releaseHeldInput() }
     }
 
-    /// Only the release chord and explicit local-text paste stay local while grabbed.
+    /// Handle the viewer's clipboard and release shortcuts before forwarding guest input.
     private func handleExclusiveKey(_ event: NSEvent) {
-        guard let keyboard = exclusiveKeyboard else { return }
+        guard hasExclusiveControl else { return }
         guard canControlVideo else {
             releaseExclusiveControl()
             return
         }
         let code = event.keyCode
-        switch keyboard.pasteShortcut.action(type: event.type, keyCode: code, flags: event.modifierFlags,
-                                             isRepeat: event.type == .keyDown && event.isARepeat,
-                                             held: heldKeyCodes) {
-        case .paste(let modifiers):
-            for modifier in modifiers {
-                sendKeyEvent(KeyEvent(keyCode: modifier, isKeyDown: false, modifiers: [], timestamp: event.timestamp))
-            }
-            pasteClipboardToRemote()
-            return
-        case .consume:
-            return
-        case .forward:
-            break
-        }
+        if handleClipboardShortcut(event, in: NSApp.keyWindow) { return }
         switch releaseKey.action(type: event.type, keyCode: code, flags: event.modifierFlags,
                                  wasHeld: heldKeyCodes.contains(code)) {
         case .release:
@@ -463,10 +459,35 @@ class InputManager: ObservableObject {
         }
     }
 
+    private func handleClipboardShortcut(_ event: NSEvent, in window: NSWindow?) -> Bool {
+        switch clipboardCapture.action(type: event.type, keyCode: event.keyCode, flags: event.modifierFlags,
+                                       isRepeat: event.type == .keyDown && event.isARepeat,
+                                       held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts) {
+        case .paste(let releases):
+            if commandKeySentToRemote { clearPendingCommandKey() }
+            for code in releases {
+                sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: false, modifiers: [], timestamp: event.timestamp))
+            }
+            if let window { pasteClipboardToRemote(in: window, requiresCapture: true) }
+        case .selectText:
+            if let window {
+                releaseHeldInput()
+                NotificationCenter.default.post(name: .overlookSelectTextToCopy, object: window)
+            }
+        case .consume: break
+        case .forward: return false
+        }
+        return true
+    }
+
     private func resumePasteModifiers(flags: NSEvent.ModifierFlags, timestamp: TimeInterval) {
-        guard let keyboard = exclusiveKeyboard else { return }
-        for code in keyboard.pasteShortcut.resumeModifiers(flags: flags) {
+        for code in clipboardCapture.resumeModifiers(flags: flags) {
             sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: true, modifiers: flags, timestamp: timestamp))
+            if !hasExclusiveControl, ClipboardShortcutCapture.modifier(for: code) == .command {
+                activeCommandKeyCode = code
+                commandKeySentToRemote = true
+                pendingCommandKeyCode = nil
+            }
         }
     }
 
@@ -535,6 +556,7 @@ class InputManager: ObservableObject {
     
     private func handleKeyEvent(_ event: NSEvent) {
         guard isKeyboardCaptureEnabled else { return }
+        if handleClipboardShortcut(event, in: event.window ?? NSApp.keyWindow) { return }
 
         switch event.type {
         case .keyDown, .keyUp:
@@ -574,29 +596,22 @@ class InputManager: ObservableObject {
 
             if isKeyDown, !event.isARepeat,
                let action = remoteKeyboardShortcuts.action(forKeyCode: keyCode, modifiers: modifiers),
-               isRemoteKeyboardActionAvailable(action) {
+               !action.isClipboardAction, isRemoteKeyboardActionAvailable(action) {
                 suppressedKeyUps.insert(keyCode)
                 performRemoteKeyboardAction(action)
                 return
             }
 
-            if isKeyDown, modifiers.contains(.command) {
-                if keyCode == 8,
-                   modifiers.intersection([.command, .shift, .option, .control]) == [.command, .control] {
-                    // ⌃⌘C toggles clean view locally. Control was already forwarded as a
-                    // modifier press and is released normally when the user lets go of it.
-                    prepareForLocalCommandShortcut()
-                    suppressedKeyUps.insert(keyCode)
-                    NotificationCenter.default.post(name: .overlookToggleCleanView, object: event.window)
-                    return
-                }
-                if keyCode == 8 {
-                    prepareForLocalCommandShortcut()
-                    suppressedKeyUps.insert(keyCode)
-                    NotificationCenter.default.post(name: .overlookToggleCopyMode, object: nil)
-                    return
-                }
+            if isKeyDown, keyCode == 8,
+               modifiers.intersection([.command, .shift, .option, .control]) == [.command, .control] {
+                prepareForLocalCommandShortcut()
+                suppressedKeyUps.insert(keyCode)
+                NotificationCenter.default.post(name: .overlookToggleCleanView, object: event.window)
+                return
+            }
 
+            if isKeyDown { resumePasteModifiers(flags: modifiers, timestamp: event.timestamp) }
+            if isKeyDown, modifiers.contains(.command) {
                 if let pending = pendingCommandKeyCode,
                    commandKeySentToRemote == false,
                    transportMode == .glkvmWebSocket,
@@ -701,16 +716,16 @@ class InputManager: ObservableObject {
         commandKeySentToRemote = false
     }
 
-    /// Saves and applies a new shortcut. Returns why it was rejected, or `nil` on success.
+    func shortcuts(for connection: String?) -> RemoteKeyboardShortcuts {
+        if shortcutConnection == connection?.lowercased() { return remoteKeyboardShortcuts }
+        return RemoteKeyboardShortcuts.load(for: connection)
+    }
+
     @discardableResult
-    func setRemoteKeyboardShortcut(_ shortcut: RemoteKeyboardShortcut?, for action: RemoteKeyboardAction) -> String? {
-        if let shortcut, let error = remoteKeyboardShortcuts.validationError(for: shortcut, action: action) {
-            return error
-        }
-        var updated = remoteKeyboardShortcuts
-        updated.set(shortcut, for: action)
-        updated.save()
-        remoteKeyboardShortcuts = updated
+    func setRemoteKeyboardShortcut(_ shortcut: RemoteKeyboardShortcut?, for action: RemoteKeyboardAction,
+                                   connection: String?) -> String? {
+        if let error = RemoteKeyboardShortcuts.save(shortcut, for: action, connection: connection) { return error }
+        remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load(for: shortcutConnection)
         return nil
     }
 
@@ -763,9 +778,6 @@ class InputManager: ObservableObject {
             }
         }
 
-        if action == .paste {
-            pasteClipboardToRemote()
-        }
     }
 
     private func clearPendingCommandKey() {
@@ -789,11 +801,19 @@ class InputManager: ObservableObject {
         sendKeyEvent(keyEvent)
     }
 
-    private func pasteClipboardToRemote() {
-        // Ignore further pastes while one is still being typed, so text is never sent twice.
-        guard !isPasteInProgress, pasteErrorMessage == nil else { return }
-        guard let client = glkvmClient else { return }
-        let capture = exclusiveKeyboard
+    var canTypeMacClipboard: Bool {
+        canControlVideo && glkvmClient != nil && !isPasteInProgress && pasteErrorMessage == nil
+    }
+
+    func typeMacClipboard(in window: NSWindow, to client: GLKVMClient) {
+        guard glkvmClient === client, canTypeMacClipboard, ExclusiveKeyboard.hasFocus(in: window) else { return }
+        releaseHeldInput()
+        pasteClipboardToRemote(in: window, requiresCapture: false)
+    }
+
+    private func pasteClipboardToRemote(in window: NSWindow, requiresCapture: Bool) {
+        guard canTypeMacClipboard, let client = glkvmClient else { return }
+        let generation = inputGeneration
         let releases = lastHIDTransition
         let configuredKeymap = pasteKeymap
         isPasteInProgress = true
@@ -801,18 +821,14 @@ class InputManager: ObservableObject {
             guard let self else { return }
             defer { self.isPasteInProgress = false }
             @MainActor func stillActive() -> Bool {
-                guard self.glkvmClient === client, self.isKeyboardCaptureEnabled, !self.isViewOnly,
-                      self.exclusiveKeyboard === capture else { return false }
-                guard let capture else { return true }
-                return capture.hasFocus && self.canControlVideo
+                self.glkvmClient === client && self.inputGeneration == generation && self.canControlVideo &&
+                    ExclusiveKeyboard.hasFocus(in: window) && (!requiresCapture || self.isKeyboardCaptureEnabled)
             }
             // Leave the event tap promptly. Read plain text only for this explicit
             // action, and let the remote modifier releases precede the HTTP print.
             guard stillActive(), let text = NSPasteboard.general.string(forType: .string) else { return }
             let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            await releases?.value
-            guard stillActive() else { return }
             do {
                 let keymap: String?
                 if let configuredKeymap {
@@ -820,6 +836,10 @@ class InputManager: ObservableObject {
                 } else {
                     keymap = try? await client.getSystemConfig().keymap
                 }
+                // The layout lookup can run while the shortcut modifiers are being released.
+                // Wait for their release before sending the first character.
+                await releases?.value
+                guard stillActive() else { return }
                 // Sequential, one request per chunk; the first failure stops the paste.
                 // limit 0 disables kvmd's default 1024 character cut-off.
                 for chunk in Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength) {
@@ -981,8 +1001,10 @@ class InputManager: ObservableObject {
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent, tracked: Bool = true) {
-        if tracked, event.isDown, hasExclusiveControl {
-            resumePasteModifiers(flags: NSEvent.modifierFlags, timestamp: event.timestamp)
+        if tracked, event.isDown, isKeyboardCaptureEnabled {
+            let flags = NSEvent.modifierFlags
+            resumePasteModifiers(flags: flags, timestamp: event.timestamp)
+            if flags.contains(.command) { flushPendingCommandKeyIfNeeded(timestamp: event.timestamp, modifiers: flags) }
         }
         if tracked {
             if event.isDown {

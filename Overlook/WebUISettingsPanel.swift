@@ -68,7 +68,8 @@ struct WebUISettingsPanel: View {
 
     @Binding var isPresented: Bool
     @Binding var page: SettingsPage
-    let audioDevice: KVMDevice?
+    let settingsDevice: KVMDevice?
+    @State private var recordingShortcut: RemoteKeyboardAction?
     let onOpenConnections: () -> Void
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
@@ -396,24 +397,32 @@ struct WebUISettingsPanel: View {
     }
 
     @ViewBuilder private var shortcutsPage: some View {
+        Section("Clipboard") {
+            if let device = settingsDevice {
+                LabeledContent("Connection", value: device.displayName)
+                ForEach([RemoteKeyboardAction.paste, .copyScreenText]) { action in
+                    RemoteKeyboardShortcutRow(action: action, isActive: isPresented, connection: device.connectionString,
+                                              recordingAction: $recordingShortcut)
+                }
+                .id(device.connectionString.lowercased())
+                Text("Use the remote computer’s usual keys to copy and paste there. These shortcuts transfer text between machines. Clear a shortcut to use its Clipboard menu action only.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Select a connection to customize its clipboard shortcuts.")
+                    .foregroundStyle(.secondary)
+            }
+        }
         if inputManager.usesExclusiveKeyboard {
             Section("During exclusive capture") {
                 shortcut("Return to this Mac", inputManager.releaseKey.keyNames)
-                shortcut("Send Command-C and Command-V to the remote", "⌘C and ⌘V")
-                shortcut("Paste text from this Mac", "⇧⌘V")
-            }
-            Section {
-                Text("Other shortcuts, including ⌘Space, go to the remote computer. To customize standard shortcuts, turn off exclusive capture in Keyboard.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Keyboard Settings") { search = ""; page = .keyboard }
             }
         } else {
-            Section("Standard control") {
-                ForEach(RemoteKeyboardAction.allCases) { action in
-                    RemoteKeyboardShortcutRow(action: action, isActive: isPresented)
+            Section("Standard control · All connections") {
+                ForEach([RemoteKeyboardAction.insert, .ctrlAltDelete]) { action in
+                    RemoteKeyboardShortcutRow(action: action, isActive: isPresented, connection: settingsDevice?.connectionString,
+                                              recordingAction: $recordingShortcut)
                 }
-                Text("Click a shortcut and press a new combination. Escape cancels. Changes apply to all devices.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         if let shortcuts = config?.shortcuts, !shortcuts.isEmpty {
@@ -591,18 +600,18 @@ struct WebUISettingsPanel: View {
 
     @ViewBuilder private var audioPage: some View {
         Section("Listen on this Mac") {
-            ConnectionAudioToggle(title: "Play remote audio", manager: webRTCManager, device: audioDevice, microphone: false)
-            PlaybackVolumeControl(manager: webRTCManager, device: audioDevice)
+            ConnectionAudioToggle(title: "Play remote audio", manager: webRTCManager, device: settingsDevice, microphone: false)
+            PlaybackVolumeControl(manager: webRTCManager, device: settingsDevice)
             audioPicker("Output", $audioOutputDeviceUID, audioOutputDevices)
         }
         Section("Send to the remote computer") {
             if let notice = webRTCManager.audioNotice { Text(notice).foregroundStyle(.secondary) }
-            ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: audioDevice, microphone: true)
+            ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: settingsDevice, microphone: true)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
         }
         Section {
-            if let audioDevice {
-                Text("Sound, volume and microphone sharing are remembered for \(audioDevice.displayName).")
+            if let settingsDevice {
+                Text("Sound, volume and microphone sharing are remembered for \(settingsDevice.displayName).")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("These choices apply to the next KVM you connect to during this session.")
@@ -1170,13 +1179,19 @@ private struct RemoteKeyboardShortcutRow: View {
     let action: RemoteKeyboardAction
     /// Recording stops when the settings panel is hidden.
     let isActive: Bool
+    let connection: String?
+    @Binding var recordingAction: RemoteKeyboardAction?
 
     @State private var isRecording = false
     @State private var keyMonitor: Any?
     @State private var message: String?
 
     private var shortcut: RemoteKeyboardShortcut? {
-        inputManager.remoteKeyboardShortcuts[action]
+        inputManager.shortcuts(for: connection)[action]
+    }
+
+    private var shortcutLabel: String {
+        shortcut?.displayString ?? (action.isClipboardAction ? "Menu only" : "Disabled")
     }
 
     private var isAvailable: Bool {
@@ -1188,7 +1203,7 @@ private struct RemoteKeyboardShortcutRow: View {
             HStack {
                 Text(action.title)
                 Spacer()
-                Button(isRecording ? "Press shortcut…" : (shortcut?.displayString ?? "Disabled")) {
+                Button(isRecording ? "Press shortcut…" : shortcutLabel) {
                     if isRecording {
                         stopRecording()
                     } else {
@@ -1198,23 +1213,23 @@ private struct RemoteKeyboardShortcutRow: View {
                 .frame(minWidth: 110)
                 .help("Click to record a new shortcut")
                 .accessibilityLabel("\(action.title) shortcut")
-                .accessibilityValue(isRecording ? "Recording" : (shortcut?.displayString ?? "Disabled"))
+                .accessibilityValue(isRecording ? "Recording" : shortcutLabel)
 
                 Button(action: {
                     stopRecording()
-                    message = inputManager.setRemoteKeyboardShortcut(nil, for: action)
+                    message = inputManager.setRemoteKeyboardShortcut(nil, for: action, connection: connection)
                 }) {
                     Image(systemName: "xmark.circle")
                 }
                 .buttonStyle(.borderless)
                 .disabled(shortcut == nil)
-                .help("Disable")
+                .help(action.isClipboardAction ? "Clear shortcut and use the Clipboard menu" : "Disable")
                 .accessibilityLabel("Disable \(action.title) shortcut")
 
                 if let defaultShortcut = action.defaultShortcut {
                     Button(action: {
                         stopRecording()
-                        message = inputManager.setRemoteKeyboardShortcut(defaultShortcut, for: action)
+                        message = inputManager.setRemoteKeyboardShortcut(defaultShortcut, for: action, connection: connection)
                     }) {
                         Image(systemName: "arrow.counterclockwise")
                     }
@@ -1224,7 +1239,7 @@ private struct RemoteKeyboardShortcutRow: View {
                     .accessibilityLabel("Reset \(action.title) shortcut to default")
                 }
             }
-            .disabled(!isAvailable)
+            .disabled(!isAvailable || (recordingAction != nil && recordingAction != action))
 
             if !isAvailable {
                 Text("Not available with the WebRTC input transport.")
@@ -1256,6 +1271,7 @@ private struct RemoteKeyboardShortcutRow: View {
         guard keyMonitor == nil else { return }
         message = nil
         isRecording = true
+        recordingAction = action
         // Capture the key press before menus and controls see it, so that app shortcuts
         // such as ⌘Q can be recorded (and then rejected) instead of being performed.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -1272,6 +1288,7 @@ private struct RemoteKeyboardShortcutRow: View {
         }
         keyMonitor = nil
         isRecording = false
+        if recordingAction == action { recordingAction = nil }
     }
 
     private func handleRecording(_ event: NSEvent) {
@@ -1289,6 +1306,6 @@ private struct RemoteKeyboardShortcutRow: View {
             return
         }
         stopRecording()
-        message = inputManager.setRemoteKeyboardShortcut(recorded, for: action)
+        message = inputManager.setRemoteKeyboardShortcut(recorded, for: action, connection: connection)
     }
 }

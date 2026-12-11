@@ -18,14 +18,15 @@ struct ContentControlBar: View {
     }
 
     enum Action: CaseIterable {
-        case devices, fit, clean, copyText, viewOnly, audio, media, power, settings
+        case devices, fit, clean, typeClipboard, copyText, viewOnly, audio, media, power, settings
 
         var title: String {
             switch self {
             case .devices: "Connections"
             case .fit: "Fit"
             case .clean: "Clean View"
-            case .copyText: "Copy Text"
+            case .typeClipboard: RemoteKeyboardAction.paste.title
+            case .copyText: RemoteKeyboardAction.copyScreenText.title
             case .viewOnly: "View Only"
             case .audio: "Audio"
             case .media: "Virtual Media"
@@ -39,6 +40,7 @@ struct ContentControlBar: View {
             case .devices: "display.2"
             case .fit: "arrow.up.left.and.arrow.down.right"
             case .clean: "rectangle.dashed"
+            case .typeClipboard: "keyboard"
             case .copyText: "text.viewfinder"
             case .viewOnly: "eye"
             case .audio: "speaker.wave.2"
@@ -58,6 +60,9 @@ struct ContentControlBar: View {
     let canFit: Bool
     let selectingText: Bool
     let viewOnly: Bool
+    let canTypeClipboard: Bool
+    let canCopyScreenText: Bool
+    let shortcuts: RemoteKeyboardShortcuts
     let microphoneOn: Bool
     let canOpenDeviceTools: Bool
     let perform: (Action) -> Void
@@ -77,7 +82,7 @@ struct ContentControlBar: View {
                         }
                     }
                     cluster {
-                        control(.copyText)
+                        clipboardMenu
                         divider
                         control(.viewOnly)
                     }
@@ -113,7 +118,9 @@ struct ContentControlBar: View {
         case .fit: canFit
         case .clean: !fullscreen
         case .audio: connected && !connecting
-        case .copyText, .viewOnly: connected
+        case .typeClipboard: canTypeClipboard
+        case .copyText: canCopyScreenText
+        case .viewOnly: connected
         case .media, .power: canOpenDeviceTools
         case .settings: !connecting
         }
@@ -134,7 +141,7 @@ struct ContentControlBar: View {
         case .devices: "Connections · \(connectionStatus)"
         case .fit: "Fit window to guest resolution"
         case .clean: "Hide window controls. Press ⌃⌘C to restore them."
-        case .copyText: selectingText ? "Stop selecting text" : "Select text on the remote screen to copy it to your Mac"
+        case .typeClipboard, .copyText: action.title
         case .viewOnly: viewOnly ? "Resume keyboard and mouse control (⇧⌘M)" : "Pause keyboard and mouse control (⇧⌘M)"
         case .audio: microphoneOn ? "Audio controls · Microphone on" : "Audio controls · Sound and microphone"
         case .media: viewOnly ? "Switch to Control to use Virtual Media" : "Virtual Media · Share files or mount a disk image"
@@ -177,12 +184,48 @@ struct ContentControlBar: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
+    @ViewBuilder private var clipboardCommands: some View {
+        clipboardCommand(.typeClipboard, shortcut: shortcuts[.paste])
+        clipboardCommand(.copyText, shortcut: shortcuts[.copyScreenText])
+    }
+
+    private func clipboardCommand(_ action: Action, shortcut: RemoteKeyboardShortcut?) -> some View {
+        let title = action == .copyText && selectingText ? "Cancel Text Selection" : action.title
+        let label = shortcut.map { title + "   " + $0.displayString } ?? title
+        return Button { perform(action) } label: { Label(label, systemImage: action.symbol) }
+            .disabled(!enabled(action))
+    }
+
+    private var clipboardMenu: some View {
+        Menu { clipboardCommands } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "clipboard").frame(width: 16)
+                if layout == .labeled {
+                    Text("Clipboard").font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+            }
+            .padding(.horizontal, layout == .labeled ? 9 : 6)
+            .frame(height: 24)
+            .foregroundStyle(selectingText ? Color.accentColor : .primary)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .disabled(!canTypeClipboard && !canCopyScreenText)
+        .help("Type Mac clipboard text or copy text from the remote screen")
+        .accessibilityLabel("Clipboard")
+    }
+
     // At very small window sizes keep every command reachable without clipping the title bar.
     private var compactMenu: some View {
         Menu {
             ForEach(Action.allCases, id: \.self) { action in
-                if action != .clean || !fullscreen {
-                    if action == .fit || action == .copyText || action == .media || action == .power { Divider() }
+                if action == .typeClipboard {
+                    Divider()
+                    Menu { clipboardCommands } label: { Label("Clipboard", systemImage: "clipboard") }
+                        .disabled(!canTypeClipboard && !canCopyScreenText)
+                } else if action != .copyText && (action != .clean || !fullscreen) {
+                    if action == .fit || action == .media || action == .power { Divider() }
                     Button {
                         perform(action)
                     } label: {
