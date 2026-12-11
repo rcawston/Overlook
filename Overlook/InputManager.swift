@@ -26,7 +26,7 @@ class InputManager: ObservableObject {
             UserDefaults.standard.set(usesExclusiveKeyboard, forKey: "overlook.exclusiveKeyboard")
         }
     }
-    @Published var releaseKey = KeyboardRelease(rawValue: UserDefaults.standard.string(forKey: "overlook.releaseKey") ?? "") ?? .controlShiftEscape {
+    @Published var releaseKey = KeyboardRelease.selected(in: .standard) {
         didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: "overlook.releaseKey") }
     }
 

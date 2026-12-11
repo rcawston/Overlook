@@ -212,9 +212,7 @@ struct VideoSurfaceView: View {
     @ViewBuilder
     private var keyboardCaptureIndicator: some View {
         if inputManager.hasExclusiveControl {
-            Rectangle()
-                .strokeBorder(Color.green, lineWidth: 3)
-                .allowsHitTesting(false)
+            CaptureFrame()
             Button {
                 inputManager.releaseExclusiveControl()
             } label: {
@@ -225,11 +223,13 @@ struct VideoSurfaceView: View {
                     .background(.regularMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
-            .help("Return the keyboard and mouse to this Mac")
+            .accessibilityLabel("Release control with \(inputManager.releaseKey.keyNames)")
+            .help("Return the keyboard and mouse to this Mac (\(inputManager.releaseKey.keyNames))")
             .padding(10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         } else {
-            Label("Click video to control", systemImage: "keyboard")
+            Label("Click video to control · \(inputManager.releaseKey.label) to release", systemImage: "keyboard")
+                .accessibilityLabel("Click the video to take control. Press \(inputManager.releaseKey.keyNames) to return to this Mac.")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

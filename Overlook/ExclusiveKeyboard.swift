@@ -145,9 +145,15 @@ struct ExclusivePasteShortcut {
 
 /// A physical shortcut, independent of the current keyboard layout.
 enum KeyboardRelease: String, CaseIterable, Identifiable {
-    case controlOptionEscape
     case controlShiftEscape
+    case controlOptionEscape
     case commandShiftEscape
+
+    static let preferenceKey = "overlook.releaseKey"
+
+    static func selected(in defaults: UserDefaults) -> Self {
+        defaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .controlShiftEscape
+    }
 
     var id: String { rawValue }
     var shortcut: RemoteKeyboardShortcut {
@@ -161,6 +167,13 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
     }
 
     var label: String { shortcut.displayString.replacingOccurrences(of: "⎋", with: "Esc") }
+
+    var keyNames: String {
+        let names: [(NSEvent.ModifierFlags, String)] = [(.control, "Control"), (.option, "Option"),
+                                                        (.shift, "Shift"), (.command, "Command")]
+        return (names.compactMap { shortcut.modifiers.contains($0.0) ? $0.1 : nil } + ["Escape"])
+            .joined(separator: " + ")
+    }
 
     enum Action: Equatable {
         case release

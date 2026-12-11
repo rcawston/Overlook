@@ -38,6 +38,7 @@
 		01000035 /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000035 /* SessionRecovery.swift */; };
 		01000036 /* DisplayProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000036 /* DisplayProfile.swift */; };
 		01000037 /* DisplayProfileChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000037 /* DisplayProfileChooser.swift */; };
+		01000038 /* CaptureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000038 /* CaptureFrame.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -76,6 +77,7 @@
 		02000035 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 		02000036 /* DisplayProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfile.swift; sourceTree = "<group>"; };
 		02000037 /* DisplayProfileChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfileChooser.swift; sourceTree = "<group>"; };
+		02000038 /* CaptureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFrame.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -128,6 +130,7 @@
 				02000035 /* SessionRecovery.swift */,
 				02000036 /* DisplayProfile.swift */,
 				02000037 /* DisplayProfileChooser.swift */,
+				02000038 /* CaptureFrame.swift */,
 				02000008 /* OCRManager.swift */,
 				02000009 /* KVMDeviceManager.swift */,
 				02000012 /* HardwareControlManager.swift */,
@@ -248,6 +251,7 @@
 				01000035 /* SessionRecovery.swift in Sources */,
 				01000036 /* DisplayProfile.swift in Sources */,
 				01000037 /* DisplayProfileChooser.swift in Sources */,
+				01000038 /* CaptureFrame.swift in Sources */,
 				01000008 /* OCRManager.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
 				01000012 /* HardwareControlManager.swift in Sources */,

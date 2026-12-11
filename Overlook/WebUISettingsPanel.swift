@@ -38,7 +38,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     private var keywords: String {
         switch self {
-        case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input"
+        case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input frame border outline color colour opacity transparency"
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
         case .mouse: "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
         case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay"
@@ -340,9 +340,10 @@ struct WebUISettingsPanel: View {
             Toggle("Exclusive keyboard capture", isOn: $inputManager.usesExclusiveKeyboard)
             if inputManager.usesExclusiveKeyboard {
                 Picker("Return to this Mac", selection: $inputManager.releaseKey) {
-                    ForEach(KeyboardRelease.allCases) { key in Text(key.label).tag(key) }
+                    ForEach(KeyboardRelease.allCases) { key in Text(key.keyNames).tag(key) }
                 }
-                Text("Click the video to send shortcuts to the remote computer. The green border shows when it has control. Press \(inputManager.releaseKey.label) to release it.")
+                CaptureFrameColorControl()
+                Text("Click the video to send shortcuts to the remote computer. Press \(inputManager.releaseKey.keyNames) to return control to this Mac.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Standard control keeps macOS shortcuts on this Mac. Choose which commands to send in Shortcuts.")
@@ -376,7 +377,7 @@ struct WebUISettingsPanel: View {
 
     @ViewBuilder private var shortcutsPage: some View {
         if inputManager.usesExclusiveKeyboard {
-            Section("While the green border is visible") {
+            Section("During exclusive capture") {
                 shortcut("Return to this Mac", inputManager.releaseKey.label)
                 shortcut("Type plain text from this Mac", "⇧⌘V")
                 shortcut("Copy on the remote computer", "⌘C")
