@@ -21,12 +21,40 @@ struct SheetHeading: View {
     }
 }
 
+struct KVMAddress: Equatable {
+    let host: String
+    let port: Int
+
+    init?(_ input: String, port portText: String) {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let field = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let defaultPort = Int(field.isEmpty ? "443" : field), (1...65535).contains(defaultPort) else { return nil }
+        let url = address.contains("://") ? address : "https://\(address)"
+        guard let parts = URLComponents(string: url),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path.isEmpty || parts.path == "/",
+              let host = parts.host, !host.isEmpty else { return nil }
+        let authority = url.dropFirst((parts.scheme?.count ?? 0) + 3).prefix { $0 != "/" }
+        let suffix = authority.dropFirst(host.count)
+        if suffix.isEmpty {
+            port = defaultPort
+        } else {
+            guard suffix.first == ":", let value = Int(suffix.dropFirst()), (1...65535).contains(value) else { return nil }
+            port = value
+        }
+        self.host = host.lowercased()
+    }
+}
+
 struct ManualConnectSheet: View {
     @Binding var isPresented: Bool
     @Binding var hostPort: String
     @Binding var port: String
     @Binding var password: String
 
+    let savingOnly: Bool
     let onConnect: () -> Void
 
     @FocusState private var addressFocused: Bool
@@ -38,8 +66,9 @@ struct ManualConnectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            SheetHeading(title: "Connect to a KVM", symbol: "display.2",
-                         detail: "Enter the device’s address on your network.")
+            SheetHeading(title: savingOnly ? "Add Device" : "Connect to a KVM",
+                         symbol: savingOnly ? "plus.rectangle.on.rectangle" : "display.2",
+                         detail: savingOnly ? "Save a KVM address to your device list." : "Enter the device’s address on your network.")
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Host or IP address").fontWeight(.medium)
@@ -55,20 +84,22 @@ struct ManualConnectSheet: View {
             if !validPort {
                 Text("Enter a port between 1 and 65535.").foregroundStyle(.red)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Password").fontWeight(.medium)
-                SecureField("Optional", text: $password).accessibilityLabel("Password")
+            if !savingOnly {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Password").fontWeight(.medium)
+                    SecureField("Optional", text: $password).accessibilityLabel("Password")
+                }
             }
             Divider()
             HStack {
                 Spacer()
                 Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
-                Button("Connect") {
+                Button(savingOnly ? "Add Device" : "Connect") {
                     onConnect()
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(hostPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !validPort)
+                .disabled(!validPort || KVMAddress(hostPort, port: port) == nil)
             }
         }
         .controlSize(.large).textFieldStyle(.roundedBorder)

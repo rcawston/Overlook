@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct DeviceSelectionTests {
-    static func main() {
+    @MainActor static func main() {
         func device(_ id: String, _ host: String, port: Int = 443) -> KVMDevice {
             KVMDevice(id: id, name: id, host: host, port: port, type: .glinetComet,
                       authToken: "", capabilities: [])
@@ -23,6 +23,31 @@ struct DeviceSelectionTests {
         precondition(KVMDevice.selection(in: [first, discovered], preferring: second) == discovered)
         precondition(KVMDevice.selection(in: [first, otherPort], preferring: second) == first)
         precondition(KVMDevice.selection(in: [first], preferring: second) == first)
-        print("Device selection tests passed")
+        precondition(KVMAddress("KVM.local", port: "")?.host == "kvm.local")
+        precondition(KVMAddress("https://kvm.local:8443/", port: "443")?.port == 8443)
+        precondition(KVMAddress("192.0.2.1", port: "443")?.port == 443)
+        precondition(KVMAddress("[::1]:8443", port: "443")?.port == 8443)
+        for value in ["", "host:0", "host:99999", "host:not-a-port", "https://name:password@host", "host/path"] {
+            precondition(KVMAddress(value, port: "443") == nil)
+        }
+        let suite = "Overlook.DeviceTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = KVMDeviceManager(deviceDefaults: defaults)
+        manager.connectedDevice = first
+        manager.availableDevices = [first, discovered]
+        let saved = manager.saveManualDevice(host: second.host, port: 443)
+        precondition(saved.name == discovered.name)
+        precondition(manager.connectedDevice == first)
+        precondition(manager.glkvmClient == nil)
+        manager.setPasteKeymap("de", for: saved)
+        let duplicate = manager.saveManualDevice(host: second.host.uppercased(), port: 443)
+        precondition(duplicate.id == saved.id && duplicate.pasteKeymap == "de")
+        let alternate = manager.saveManualDevice(host: second.host, port: 8443)
+        precondition(alternate.id != saved.id)
+        let loaded = KVMDeviceManager(deviceDefaults: defaults)
+        precondition(loaded.availableDevices.count == 2 && loaded.availableDevices.contains(saved))
+        precondition(loaded.connectedDevice == nil)
+        print("Selection, save while connected, duplicate handling, and relaunch passed.")
     }
 }

@@ -48,10 +48,17 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let pasteKeymap: String?
     }
     
-    override init() {
+    private let deviceDefaults: UserDefaults
+
+    init(deviceDefaults: UserDefaults) {
+        self.deviceDefaults = deviceDefaults
         super.init()
-        setupNetworkMonitoring()
         loadPersistedDevices()
+    }
+
+    override convenience init() {
+        self.init(deviceDefaults: .standard)
+        setupNetworkMonitoring()
         migratePlaintextTokens()
         Task {
             savedPasswordDeviceKeys = await Task.detached(operation: { DeviceCredentialStore.accounts(of: .password) }).value
@@ -110,15 +117,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 
                 // Collect results
                 var allDevices: [KVMDevice] = []
-                let pinnedDevices = await MainActor.run {
-                    self.availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
-                }
-
                 for await devices in group {
                     allDevices.append(contentsOf: devices)
 
                     let uniqueDevices = self.removeDuplicates(from: allDevices)
                     await MainActor.run {
+                        let pinnedDevices = self.availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
                         let combined = self.removeDuplicates(from: pinnedDevices + uniqueDevices)
                         self.availableDevices = combined.sorted { $0.name < $1.name }
                     }
@@ -601,6 +605,14 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         return device
     }
     
+    @discardableResult
+    func saveManualDevice(host: String, port: Int) -> KVMDevice {
+        let matches = availableDevices.filter { $0.host.caseInsensitiveCompare(host) == .orderedSame && $0.port == port }
+        if let saved = matches.first(where: { $0.id.hasPrefix("saved-") }) { return saved }
+        let device = matches.first ?? addManualDevice(host: host, port: port, type: .glinetComet)
+        return persistDevice(device)
+    }
+
     func removeDevice(_ device: KVMDevice) {
         availableDevices.removeAll { $0.id == device.id }
         
@@ -725,7 +737,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         let tokenInKeychain = await storeToken(of: finalDevice)
-        let persisted = persistDevice(finalDevice, tokenInKeychain: tokenInKeychain)
+        let persisted = persistDevice(finalDevice, pendingToken: tokenInKeychain ? "" : finalDevice.authToken)
         connectedDevice = persisted
         glkvmClient = client
         return persisted
@@ -764,7 +776,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         return await Task.detached(operation: { DeviceCredentialStore.save(token, as: .authToken, account: key) }).value
     }
 
-    private func persistDevice(_ device: KVMDevice, tokenInKeychain: Bool) -> KVMDevice {
+    private func persistDevice(_ device: KVMDevice, pendingToken: String = "") -> KVMDevice {
         var current = readPersistedDevices()
         // A freshly discovered entry for a saved host has no paste layout yet; keep the saved one.
         let existingRecord = current.first(where: { $0.host == device.host && $0.port == device.port })
@@ -775,7 +787,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             type: device.type,
             // If the Keychain write failed, keep the token here so it is not lost;
             // the migration at the next launch moves it.
-            authToken: tokenInKeychain ? "" : device.authToken,
+            authToken: pendingToken,
             capabilities: device.capabilities,
             pasteKeymap: device.pasteKeymap ?? existingRecord?.pasteKeymap
         )
@@ -885,13 +897,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
 
     private func readPersistedDevices() -> [PersistedDevice] {
-        guard let data = UserDefaults.standard.data(forKey: Self.savedDevicesKey) else { return [] }
+        guard let data = deviceDefaults.data(forKey: Self.savedDevicesKey) else { return [] }
         return (try? JSONDecoder().decode([PersistedDevice].self, from: data)) ?? []
     }
 
     private func writePersistedDevices(_ devices: [PersistedDevice]) {
         guard let data = try? JSONEncoder().encode(devices) else { return }
-        UserDefaults.standard.set(data, forKey: Self.savedDevicesKey)
+        deviceDefaults.set(data, forKey: Self.savedDevicesKey)
     }
     
     private func validateDeviceConnection(_ device: KVMDevice) async throws -> Bool {

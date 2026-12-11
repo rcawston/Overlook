@@ -23,6 +23,8 @@ struct ContentView: View {
     @State private var mediaLibrary: MediaLibrary?
     @State private var selectedText = ""
 
+    @State private var savingDeviceOnly = false
+    @State private var savedDeviceAddress: String?
     @State private var showingManualConnect = false
     @State private var manualHostPort = ""
     @State private var manualPort = "443"
@@ -167,9 +169,8 @@ struct ContentView: View {
                     onScan: {
                         kvmDeviceManager.scanForDevices()
                     },
-                    onManualConnect: {
-                        showingManualConnect = true
-                    },
+                    savedDeviceAddress: savedDeviceAddress,
+                    onAddDevice: { presentDeviceForm(savingOnly: true) },
                     onToggleConnection: {
                         toggleConnection()
                     },
@@ -295,10 +296,9 @@ struct ContentView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .overlookManualConnect)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .overlookManualConnect)) { note in
             guard windowRef?.isKeyWindow == true, !isConnecting, !showingSettings else { return }
-            showingConnections = true
-            showingManualConnect = true
+            presentDeviceForm(savingOnly: note.object as? Bool == true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .overlookOpenSettings)) { _ in
             guard windowRef?.isKeyWindow == true else { return }
@@ -337,6 +337,7 @@ struct ContentView: View {
                 hostPort: $manualHostPort,
                 port: $manualPort,
                 password: $manualPassword,
+                savingOnly: savingDeviceOnly,
                 onConnect: {
                     manualConnect()
                 }
@@ -635,29 +636,27 @@ struct ContentView: View {
         }
     }
 
+    private func presentDeviceForm(savingOnly: Bool) {
+        guard !showingManualConnect, !showingPasswordPrompt, !showingSettings,
+              powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
+        savingDeviceOnly = savingOnly
+        savedDeviceAddress = nil
+        manualHostPort = ""
+        manualPort = "443"
+        manualPassword = ""
+        showingConnections = true
+        showingManualConnect = true
+    }
+
     private func manualConnect() {
-        let trimmed = manualHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        var host = trimmed
-        var portString = manualPort.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let schemeRange = host.range(of: "://") {
-            host = String(host[schemeRange.upperBound...])
+        guard let address = KVMAddress(manualHostPort, port: manualPort) else { return }
+        if savingDeviceOnly {
+            let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port)
+            savedDeviceAddress = device.connectionString
+            if !isConnected { deviceChoice = device }
+            return
         }
-
-        if let colonIndex = host.lastIndex(of: ":") {
-            let maybeHost = String(host[..<colonIndex])
-            let maybePort = String(host[host.index(after: colonIndex)...])
-            if !maybeHost.isEmpty, !maybePort.isEmpty {
-                host = maybeHost
-                portString = maybePort
-            }
-        }
-
-        let port = Int(portString) ?? 443
-        let device = kvmDeviceManager.addManualDevice(host: host, port: port, type: .glinetComet)
-
+        let device = kvmDeviceManager.addManualDevice(host: address.host, port: address.port, type: .glinetComet)
         deviceChoice = device
 
         let password = manualPassword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1277,7 +1276,8 @@ struct ConnectionsPopoverView: View {
     let audioIceCurrentRoundTripTimeMs: Int?
 
     let onScan: () -> Void
-    let onManualConnect: () -> Void
+    let savedDeviceAddress: String?
+    let onAddDevice: () -> Void
     let onToggleConnection: () -> Void
     let onForgetSelectedDevice: (KVMDevice) -> Void
     let onForgetSelectedPassword: (KVMDevice) -> Void
@@ -1340,6 +1340,18 @@ struct ConnectionsPopoverView: View {
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Close connections").help("Close")
             }
             .buttonStyle(.borderless)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(isConnected ? "Current device" : "Available devices").font(.headline)
+                    Spacer()
+                    Button(action: onAddDevice) { Label("Add Device…", systemImage: "plus") }
+                        .disabled(isConnecting)
+                }
+                if let savedDeviceAddress {
+                    Label("Saved \(savedDeviceAddress)", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
             if isConnected {
                 Text(connectedDeviceName ?? "Remote computer").font(.headline).textSelection(.enabled)
                 statistics
@@ -1356,7 +1368,6 @@ struct ConnectionsPopoverView: View {
                     .disabled(isScanning)
                     if isScanning { ProgressView().controlSize(.small) }
                     Spacer()
-                    Button(action: onManualConnect) { Label("Manual Connect…", systemImage: "plus") }
                 }
                 .disabled(isConnecting)
                 if selectedDevice != nil {
@@ -1378,7 +1389,6 @@ struct ConnectionsPopoverView: View {
     @ViewBuilder private var deviceSelection: some View {
         if let device = selectedDevice {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Device").font(.headline)
                 HStack {
                     Picker("Device", selection: $selectedDevice) {
                         ForEach(devices) { Text($0.name).tag($0 as KVMDevice?) }
@@ -1410,7 +1420,7 @@ struct ConnectionsPopoverView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Text(isScanning ? "Looking for devices…" : "No devices available").font(.headline)
-                Text("Scan the local network or enter the KVM’s address with Manual Connect.")
+                Text("Scan the network or choose Add Device to enter a KVM address.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

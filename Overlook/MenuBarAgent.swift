@@ -252,7 +252,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         deviceMenu.addItem(NSMenuItem.separator())
         
-        let addDeviceItem = NSMenuItem(title: "Add Manual Device...", action: #selector(showAddDevice), keyEquivalent: "")
+        let addDeviceItem = NSMenuItem(title: "Add Device…", action: #selector(showAddDevice), keyEquivalent: "")
         addDeviceItem.target = self
         deviceMenu.addItem(addDeviceItem)
     }
@@ -343,7 +343,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                     kvmDeviceManager: kvmDeviceManager,
                     onShowWindow: { [weak self] in self?.closePopover(); self?.showMainWindow() },
                     onSettings: { [weak self] in self?.showSettings() },
-                    onManualConnect: { [weak self] in self?.showQuickConnect() },
+                    onAddDevice: { [weak self] in self?.showAddDevice() },
                     onScan: { [weak self] in self?.kvmDeviceManager.scanForDevices() },
                     onConnect: { [weak self] device in
                         guard let self else { return }
@@ -495,27 +495,11 @@ class MenuBarAgent: NSObject, ObservableObject {
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return }
 
-        let raw = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
-
-        var host = raw
-        var portString = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let schemeRange = host.range(of: "://") {
-            host = String(host[schemeRange.upperBound...])
+        guard let address = KVMAddress(hostField.stringValue, port: portField.stringValue) else {
+            showError(title: "Invalid address", message: "Enter a host and a port between 1 and 65535.")
+            return
         }
-
-        if let colonIndex = host.lastIndex(of: ":") {
-            let maybeHost = String(host[..<colonIndex])
-            let maybePort = String(host[host.index(after: colonIndex)...])
-            if !maybeHost.isEmpty, !maybePort.isEmpty {
-                host = maybeHost
-                portString = maybePort
-            }
-        }
-
-        let port = Int(portString) ?? 443
-        let device = kvmDeviceManager.addManualDevice(host: host, port: port, type: .glinetComet)
+        let device = kvmDeviceManager.addManualDevice(host: address.host, port: address.port, type: .glinetComet)
         let password = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
@@ -545,9 +529,14 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     @objc private func showAddDevice() {
-        // Show add device dialog
+        closePopover()
+        showMainWindow()
+        if NSApp.keyWindow?.contentView != nil {
+            NotificationCenter.default.post(name: .overlookManualConnect, object: true)
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = "Add Manual Device"
+        alert.messageText = "Add Device"
         alert.informativeText = "Enter the IP address and port of your KVM device"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Add")
@@ -563,8 +552,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         let portField = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 20))
         portField.placeholderString = "Port"
-        portField.stringValue = "8443"
-        portField.integerValue = 8443
+        portField.stringValue = "443"
         
         view.addSubview(ipField)
         view.addSubview(portField)
@@ -573,12 +561,11 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
-            let ip = ipField.stringValue
-            let port = portField.integerValue
-            
-            if !ip.isEmpty && port > 0 {
-                _ = kvmDeviceManager.addManualDevice(host: ip, port: port, type: .glinetComet)
+            guard let address = KVMAddress(ipField.stringValue, port: portField.stringValue) else {
+                showError(title: "Invalid address", message: "Enter a host and a port between 1 and 65535.")
+                return
             }
+            kvmDeviceManager.saveManualDevice(host: address.host, port: address.port)
         }
     }
 
@@ -709,7 +696,7 @@ struct MenuBarView: View {
 
     let onShowWindow: () -> Void
     let onSettings: () -> Void
-    let onManualConnect: () -> Void
+    let onAddDevice: () -> Void
     let onScan: () -> Void
     let onConnect: (KVMDevice) -> Void
     let onDisconnect: () -> Void
@@ -770,7 +757,7 @@ struct MenuBarView: View {
             HStack(spacing: 10) {
                 Button(kvmDeviceManager.isScanning ? "Scanning…" : "Scan", action: onScan)
                     .disabled(kvmDeviceManager.isScanning)
-                Button("Manual Connect…", action: onManualConnect)
+                Button(action: onAddDevice) { Label("Add Device…", systemImage: "plus") }
                 Spacer()
                 Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.borderless)
             }
