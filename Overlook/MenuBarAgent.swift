@@ -444,7 +444,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     private func disconnectSession() {
-        webRTCManager.disconnect()
+        webRTCManager.disconnect(endingSession: true)
 
         let client = kvmDeviceManager.glkvmClient
         Task {

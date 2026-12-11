@@ -6,6 +6,7 @@ struct ContentView: View {
     @EnvironmentObject var webRTCManager: WebRTCManager
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var ocrManager: OCRManager
+    @EnvironmentObject var sessionRecovery: SessionRecovery
     @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
     
     @State private var deviceChoice: KVMDevice?
@@ -97,7 +98,8 @@ struct ContentView: View {
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting,
+                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+                    recoveryMessage: sessionRecovery.phase.message,
                     isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
@@ -110,7 +112,8 @@ struct ContentView: View {
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting,
+                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+                    recoveryMessage: sessionRecovery.phase.message,
                     isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
@@ -220,6 +223,12 @@ struct ContentView: View {
                 didAutoOpenConnections = true
                 showingConnections = true
             }
+        }
+        .onChange(of: recoverySignal, initial: true) { _, signal in
+            if signal.interrupted { inputManager.releaseExclusiveControl() }
+            let client = kvmDeviceManager.glkvmClient
+            let device = kvmDeviceManager.connectedDevice
+            sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
         }
         .onChange(of: showingSettings) { _, _ in
             updateInputCaptureForUIOverlays()
@@ -430,7 +439,7 @@ struct ContentView: View {
     private var viewerToolbar: some View {
         ContentControlBar(
             layout: toolbarLayout, fullscreen: isFullscreen,
-            connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting,
+            connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting || sessionRecovery.phase == .attempting,
             devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
             selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
@@ -602,20 +611,56 @@ struct ContentView: View {
         }
     }
 
+    private var recoverySignal: SessionRecovery.Signal {
+        let healthy = webRTCManager.isConnected && !webRTCManager.isStreamStalled &&
+            !inputManager.isGLKVMWebSocketLost && !webRTCManager.signalingLost
+        let lost = webRTCManager.isStreamStalled || inputManager.isGLKVMWebSocketLost ||
+            (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
+            webRTCManager.signalingLost || webRTCManager.connectFailureMessage != nil
+        return .init(session: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init),
+                     healthy: healthy, interrupted: lost && !isReconnecting && !isConnecting)
+    }
+
+    private func recoverSession(device: KVMDevice?, client: GLKVMClient?) async -> SessionRecovery.Result {
+        guard let device, let client else { return .retry }
+        func current() -> Bool {
+            !Task.isCancelled && kvmDeviceManager.glkvmClient === client && kvmDeviceManager.connectedDevice?.id == device.id
+        }
+        guard current(), !isConnecting, !isReconnecting else { return .retry }
+        do {
+            try await client.authCheck()
+        } catch GLKVMClient.ClientError.httpError(let status, _) where status == 401 || status == 403 {
+            return .attention("Your session expired. Choose Reconnect to sign in.")
+        } catch is DeviceCertificateMismatch {
+            return .attention("The KVM certificate changed. Choose Reconnect to review it.")
+        } catch {
+            return .retry
+        }
+        guard current() else { return .retry }
+        await inputManager.reconnectGLKVMWebSocket()
+        guard current() else { return .retry }
+        await webRTCManager.reconnect(to: device)
+        return .negotiating
+    }
+
     /// Rebuilds the device WebSocket (input, and what keeps the streamer running) and the
     /// WebRTC session. If the device no longer accepts the session token, e.g. after kvmd
     /// restarted, it goes through the normal connect path instead, which asks for the password.
     private func reconnectToConnectedDevice() {
         guard !isReconnecting, let device = kvmDeviceManager.connectedDevice else { return }
+        sessionRecovery.stop()
         let client = kvmDeviceManager.glkvmClient
         isReconnecting = true
         Task { @MainActor in
             defer { isReconnecting = false }
-            if let client, await isSessionRejected(by: client) {
+            let rejected = if let client { await isSessionRejected(by: client) } else { false }
+            guard client === kvmDeviceManager.glkvmClient else { return }
+            if rejected {
                 connectToDevice(device)
                 return
             }
             await inputManager.reconnectGLKVMWebSocket()
+            guard client === kvmDeviceManager.glkvmClient else { return }
             await webRTCManager.reconnect(to: device)
         }
     }
@@ -669,7 +714,8 @@ struct ContentView: View {
 
     private func toggleConnection() {
         if isConnected {
-            webRTCManager.disconnect()
+            sessionRecovery.stop()
+            webRTCManager.disconnect(endingSession: true)
 
             let client = kvmDeviceManager.glkvmClient
             Task {
@@ -1477,4 +1523,5 @@ struct ConnectionsPopoverView: View {
         .environmentObject(InputManager())
         .environmentObject(OCRManager())
         .environmentObject(KVMDeviceManager())
+        .environmentObject(SessionRecovery())
 }

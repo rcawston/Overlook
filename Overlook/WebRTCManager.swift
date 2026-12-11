@@ -64,10 +64,12 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published var audioIceCurrentRoundTripTimeMs: Int?
     @Published var audioEnabled = false
     @Published var micEnabled = false
+    private var streamGeneration = UUID()
     @Published var preferLowLatencyPlayout = true
     @Published var isConnecting = false
     @Published var hasEverConnectedToStream = false
     @Published var isStreamStalled = false
+    @Published private(set) var signalingLost = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
     /// Set when the last connect attempt failed before any video arrived; shown in place of the video.
@@ -286,6 +288,11 @@ class WebRTCManager: NSObject, ObservableObject {
     }
     
     func connect(to device: KVMDevice) async throws {
+        if peerConnection != nil || webSocketTask != nil { disconnect() }
+        let generation = streamGeneration
+        if let previous = lastConnectedDevice, previous.host != device.host || previous.port != device.port {
+            micEnabled = false
+        }
         lastConnectedDevice = device
         setupWebRTC()
 
@@ -350,10 +357,12 @@ class WebRTCManager: NSObject, ObservableObject {
             // Connect to signaling server
             try await connectToSignalingServer(device: device)
             
+            guard streamGeneration == generation else { throw CancellationError() }
             // Start connection quality monitoring
             startLatencyMonitoring()
             startStreamHealthMonitoring()
         } catch {
+            guard streamGeneration == generation else { throw CancellationError() }
             let reason = "Connect failed: \(String(describing: error))"
             disconnect()
             lastDisconnectReason = reason
@@ -366,6 +375,8 @@ class WebRTCManager: NSObject, ObservableObject {
         disconnect()
         do {
             try await connect(to: device)
+        } catch is CancellationError {
+            return
         } catch {
             isConnecting = false
             lastDisconnectReason = "Reconnect failed: \(String(describing: error))"
@@ -431,24 +442,20 @@ class WebRTCManager: NSObject, ObservableObject {
         request.setValue(device.originURL, forHTTPHeaderField: "Origin")
         request.setValue("janus-protocol", forHTTPHeaderField: "Sec-WebSocket-Protocol")
 
-        webSocketTask = session.webSocketTask(with: request)
-        
-        webSocketTask?.resume()
-
-        Task {
-            await listenForSignalingMessages()
-        }
+        let socket = session.webSocketTask(with: request)
+        webSocketTask = socket
+        socket.resume()
+        Task { await listenForSignalingMessages(on: socket) }
 
         // Janus session setup
         let createTransaction = makeJanusTransaction()
         let createResponse: [String: Any]
         do {
-            try await sendJanusMessage([
+            createResponse = try await requestJanus([
                 "janus": "create",
                 "transaction": createTransaction,
             ])
 
-            createResponse = try await waitForJanusTransaction(createTransaction)
         } catch {
             if let mismatch = trustDelegate.mismatch {
                 throw mismatch
@@ -459,6 +466,7 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             throw error
         }
+        guard socket === webSocketTask else { throw CancellationError() }
         guard let data = createResponse["data"] as? [String: Any],
               let sessionId = data["id"] as? Int else {
             throw WebRTCError.signalingConnectionLost
@@ -466,7 +474,7 @@ class WebRTCManager: NSObject, ObservableObject {
         janusSessionId = sessionId
 
         let attachTransaction = makeJanusTransaction()
-        try await sendJanusMessage([
+        let attachResponse = try await requestJanus([
             "janus": "attach",
             "plugin": "janus.plugin.ustreamer",
             "opaque_id": "oid-\(UUID().uuidString)",
@@ -474,7 +482,7 @@ class WebRTCManager: NSObject, ObservableObject {
             "session_id": sessionId,
         ])
 
-        let attachResponse = try await waitForJanusTransaction(attachTransaction)
+        guard socket === webSocketTask else { throw CancellationError() }
         guard let attachData = attachResponse["data"] as? [String: Any],
               let handleId = attachData["id"] as? Int else {
             throw WebRTCError.signalingConnectionLost
@@ -502,7 +510,7 @@ class WebRTCManager: NSObject, ObservableObject {
 
         if (audioEnabled || micEnabled), let audioPeerConnection {
             let audioAttachTransaction = makeJanusTransaction()
-            try await sendJanusMessage([
+            let audioAttachResponse = try await requestJanus([
                 "janus": "attach",
                 "plugin": "janus.plugin.ustreamer",
                 "opaque_id": "oid-audio-\(UUID().uuidString)",
@@ -510,7 +518,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 "session_id": sessionId,
             ])
 
-            let audioAttachResponse = try await waitForJanusTransaction(audioAttachTransaction)
+            guard socket === webSocketTask else { throw CancellationError() }
             guard let audioAttachData = audioAttachResponse["data"] as? [String: Any],
                   let audioHandleId = audioAttachData["id"] as? Int else {
                 throw WebRTCError.signalingConnectionLost
@@ -600,9 +608,22 @@ class WebRTCManager: NSObject, ObservableObject {
         UUID().uuidString.replacingOccurrences(of: "-", with: "")
     }
 
-    private func waitForJanusTransaction(_ transaction: String) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
-            janusWaiters[transaction] = continuation
+    // Register the reply before sending. A fast local KVM can answer during the send.
+    private func requestJanus(_ message: [String: Any]) async throws -> [String: Any] {
+        guard let socket = webSocketTask, let id = message["transaction"] as? String,
+              let data = try? JSONSerialization.data(withJSONObject: message),
+              let text = String(data: data, encoding: .utf8) else { throw WebRTCError.signalingConnectionLost }
+        let timeout = Task { @MainActor in
+            try await Task.sleep(for: .seconds(10))
+            janusWaiters.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
+        }
+        defer { timeout.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            janusWaiters[id] = continuation
+            Task {
+                do { try await socket.send(.string(text)) }
+                catch { janusWaiters.removeValue(forKey: id)?.resume(throwing: error) }
+            }
         }
     }
 
@@ -631,12 +652,18 @@ class WebRTCManager: NSObject, ObservableObject {
         return comps.url ?? url
     }
     
-    private func listenForSignalingMessages() async {
-        while let webSocketTask = webSocketTask {
+    private func listenForSignalingMessages(on socket: URLSessionWebSocketTask) async {
+        while socket === webSocketTask {
             do {
-                let message = try await webSocketTask.receive()
+                let message = try await socket.receive()
+                guard socket === webSocketTask else { return }
                 await handleSignalingMessage(message)
             } catch {
+                guard socket === webSocketTask else { return }
+                signalingLost = true
+                let pending = janusWaiters
+                janusWaiters.removeAll()
+                for waiter in pending.values { waiter.resume(throwing: error) }
                 print("WebSocket receive error: \(error)")
                 isConnecting = false
                 if isConnected || hasEverConnectedToStream || lastDisconnectReason == nil {
@@ -677,6 +704,7 @@ class WebRTCManager: NSObject, ObservableObject {
         }
 
         guard let janusType = message["janus"] as? String else { return }
+        if let sender = message["sender"] as? Int, sender != janusHandleId && sender != janusAudioHandleId { return }
         if janusType == "trickle" {
             guard let candidateObj = message["candidate"] as? [String: Any],
                   let candidateString = candidateObj["candidate"] as? String,
@@ -766,7 +794,8 @@ class WebRTCManager: NSObject, ObservableObject {
         }
         
         // Send answer to Janus
-        guard let localDescription = peerConnection.localDescription,
+        guard peerConnection === self.peerConnection || peerConnection === self.audioPeerConnection,
+              let localDescription = peerConnection.localDescription,
               let sessionId = janusSessionId else {
             return
         }
@@ -1176,7 +1205,10 @@ class WebRTCManager: NSObject, ObservableObject {
         dataChannel.sendData(buffer)
     }
     
-    func disconnect() {
+    func disconnect(endingSession: Bool = false) {
+        if endingSession { micEnabled = false }
+        signalingLost = false
+        streamGeneration = UUID()
         connectionTimer?.invalidate()
         connectionTimer = nil
 
@@ -1336,6 +1368,7 @@ extension WebRTCManager: @preconcurrency RTCPeerConnectionDelegate {
         Task { @MainActor in
             print("ICE gathering state changed: \(stateChanged)")
 
+            guard peerConnection === self.peerConnection || peerConnection === self.audioPeerConnection else { return }
             if stateChanged == .complete {
                 do {
                     if peerConnection === self.audioPeerConnection {
@@ -1357,6 +1390,7 @@ extension WebRTCManager: @preconcurrency RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         Task { @MainActor in
             do {
+                guard peerConnection === self.peerConnection || peerConnection === self.audioPeerConnection else { return }
                 if peerConnection === self.audioPeerConnection {
                     if let handleId = self.janusAudioHandleId {
                         try await sendJanusTrickleCandidate(candidate, handleId: handleId)

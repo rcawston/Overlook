@@ -18,6 +18,7 @@ struct VideoSurfaceView: View {
 
     /// A Reconnect is in progress that the WebRTC manager does not know about yet.
     let isReconnecting: Bool
+    let recoveryMessage: String?
 
     /// When true, no input reaches the remote and dragging the video moves the window.
     let isViewOnly: Bool
@@ -80,7 +81,7 @@ struct VideoSurfaceView: View {
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                } else if let failure = webRTCManager.connectFailureMessage {
+                } else if let failure = webRTCManager.connectFailureMessage, recoveryMessage == nil {
                     VStack(spacing: 10) {
                         Text("Video Connection Failed")
                             .font(.headline)
@@ -155,9 +156,9 @@ struct VideoSurfaceView: View {
                 }
 
                 let isConnecting = webRTCManager.isConnecting || isReconnecting
-                if isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
+                if recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
                     VStack(spacing: 10) {
-                        Text(isConnecting ? "Connecting…" : "Connection Lost")
+                        Text(recoveryMessage ?? (isConnecting ? "Connecting…" : "Connection Lost"))
                             .font(.headline)
 
                         if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
@@ -182,7 +183,7 @@ struct VideoSurfaceView: View {
                             onReconnect()
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(isConnecting)
+                        .disabled(isReconnecting || (webRTCManager.isConnecting && recoveryMessage == nil))
                     }
                     .padding(14)
                     .background(.ultraThinMaterial)
