@@ -4,6 +4,10 @@ import Combine
 import CryptoKit
 import Security
 
+extension Notification.Name {
+    static let overlookUserConnectionStarted = Notification.Name("overlook.userConnectionStarted")
+}
+
 @MainActor
 final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var availableDevices: [KVMDevice] = []
@@ -34,6 +38,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     ]
 
     private static let savedDevicesKey = "overlook.saved_devices.v1"
+    private static let lastSessionKey = "overlook.last_session.v1"
+
+    private struct LastSession: Codable {
+        let host: String
+        let port: Int
+    }
 
     private struct PersistedDevice: Codable, Hashable {
         let host: String
@@ -67,7 +77,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
             }
         }
-        
+
         let queue = DispatchQueue(label: "com.overlook.network")
         networkMonitor?.start(queue: queue)
     }
@@ -115,7 +125,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
 
                 for await devices in group {
-                    allDevices.append(contentsOf: devices)
+                    allDevices.append(contentsOf: await self.addDiscoveryIdentity(to: devices))
 
                     let uniqueDevices = self.removeDuplicates(from: allDevices)
                     await MainActor.run {
@@ -263,13 +273,10 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
     
     private func scanKnownPorts() async -> [KVMDevice] {
-        var devices: [KVMDevice] = []
-        
         // Common KVM ports to scan
         let knownPorts = [443, 8443, 80, 8080]
         let localNetwork = getLocalNetworkRange()
 
-        let maxConcurrent = 64
         var targets: [(host: String, port: Int)] = []
         targets.reserveCapacity(localNetwork.count * knownPorts.count)
         for host in localNetwork {
@@ -278,30 +285,39 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
         
-        await withTaskGroup(of: KVMDevice?.self) { group in
+        let openTargets = await boundedConcurrentMap(targets, limit: 128) { target in
+            await self.probeTCPPortOpen(host: target.host, port: target.port) ? target : nil
+        }
+        return await boundedConcurrentMap(openTargets, limit: 32) { target in
+            await self.checkKVMService(host: target.host, port: target.port)
+        }
+    }
+
+    private func boundedConcurrentMap<T, R>(
+        _ items: [T],
+        limit: Int,
+        transform: @escaping (T) async -> R?
+    ) async -> [R] {
+        await withTaskGroup(of: R?.self) { group in
             var nextIndex = 0
             var inFlight = 0
+            var results: [R] = []
 
-            while nextIndex < targets.count || inFlight > 0 {
-                while inFlight < maxConcurrent && nextIndex < targets.count {
-                    let target = targets[nextIndex]
+            while nextIndex < items.count || inFlight > 0 {
+                while inFlight < limit && nextIndex < items.count {
+                    let item = items[nextIndex]
                     nextIndex += 1
                     inFlight += 1
-                    group.addTask {
-                        await self.checkKVMService(host: target.host, port: target.port)
-                    }
+                    group.addTask { await transform(item) }
                 }
 
-                if let device = await group.next() {
+                if let result = await group.next() {
                     inFlight -= 1
-                    if let device {
-                        devices.append(device)
-                    }
+                    if let result { results.append(result) }
                 }
             }
+            return results
         }
-        
-        return devices
     }
     
     private func getLocalNetworkRange() -> [String] {
@@ -320,6 +336,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
                 let flags = Int32(p.pointee.ifa_flags)
                 if (flags & IFF_LOOPBACK) != 0 { continue }
+                if (flags & IFF_UP) == 0 || (flags & IFF_POINTOPOINT) != 0 { continue }
 
                 var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                 let result = getnameinfo(
@@ -370,6 +387,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private func probeCommonTargets() async -> [KVMDevice] {
         var devices: [KVMDevice] = []
         for target in commonProbeTargets {
+            guard await probeTCPPortOpen(host: target.host, port: target.port) else { continue }
             if let device = await checkKVMService(host: target.host, port: target.port) {
                 devices.append(device)
                 continue
@@ -378,24 +396,22 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             // If the port is open but the HTTP probe didn't identify the service,
             // still surface it for the common/default targets (helps with devices
             // that redirect/behave oddly on probe endpoints).
-            if await probeTCPPortOpen(host: target.host, port: target.port) {
-                devices.append(
-                    KVMDevice(
-                        id: "scanned-\(target.host)-\(target.port)",
-                        name: "KVM @ \(target.host):\(target.port)",
-                        host: target.host,
-                        port: target.port,
-                        type: .glinetComet,
-                        authToken: "",
-                        capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
-                    )
+            devices.append(
+                KVMDevice(
+                    id: "scanned-\(target.host)-\(target.port)",
+                    name: "KVM @ \(target.host):\(target.port)",
+                    host: target.host,
+                    port: target.port,
+                    type: .glinetComet,
+                    authToken: "",
+                    capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
                 )
-            }
+            )
         }
         return devices
     }
 
-    private func probeTCPPortOpen(host: String, port: Int) async -> Bool {
+    private func probeTCPPortOpen(host: String, port: Int, timeout: TimeInterval = 0.35) async -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             return false
         }
@@ -418,7 +434,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 continuation.resume(returning: false)
             }
 
-            queue.asyncAfter(deadline: .now() + 0.7, execute: timeoutWorkItem)
+            queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWorkItem)
 
             connection.stateUpdateHandler = { state in
                 switch state {
@@ -476,57 +492,49 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private func probeGLKVM(host: String, port: Int) async -> Bool {
         let preferredSchemes: [String] = (port == 443 || port == 8443) ? ["https", "http"] : ["http", "https"]
 
-        let paths = [
-            "api/auth/check",
-            "api/init/is_inited",
-        ]
-
+        // Many web servers answer 200 or a redirect for any path, so neither proves a KVM.
+        // A GLKVM refuses an anonymous auth check (401/403) and reports is_inited as JSON.
         for scheme in preferredSchemes {
-            for path in paths {
-                guard let url = URL(string: "\(scheme)://\(host):\(port)/\(path)") else { continue }
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                request.timeoutInterval = 3
-
-                do {
-                    let (_, response) = try await probeSession.data(for: request)
-                    guard let http = response as? HTTPURLResponse else { continue }
-
-                    switch http.statusCode {
-                    case 200, 401, 403, 301, 302, 307, 308:
-                        return true
-                    default:
-                        continue
-                    }
-                } catch {
-                    continue
-                }
+            guard let base = URL(string: "\(scheme)://\(host):\(port)/") else { continue }
+            if let (_, http) = await probeGET(base.appending(path: "api/auth/check")),
+               http.statusCode == 401 || http.statusCode == 403 {
+                return true
+            }
+            if let (data, http) = await probeGET(base.appending(path: "api/init/is_inited")),
+               http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let result = json["result"] as? [String: Any],
+               result["is_inited"] != nil {
+                return true
             }
         }
 
         return false
     }
 
+    private func probeGET(_ url: URL) async -> (Data, HTTPURLResponse)? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3
+        // A redirect means this port only forwards to the real one (http :80 -> https :443),
+        // which the scan probes on its own. Listing both shows one KVM twice.
+        guard let (data, response) = try? await probeSession.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.url == url else { return nil }
+        return (data, http)
+    }
+
     private func probeWebUIKeywords(host: String, port: Int) async -> Bool {
         let preferredSchemes: [String] = (port == 443 || port == 8443) ? ["https", "http"] : ["http", "https"]
 
         for scheme in preferredSchemes {
-            guard let url = URL(string: "\(scheme)://\(host):\(port)/") else { continue }
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 2
+            guard let url = URL(string: "\(scheme)://\(host):\(port)/"),
+                  let (data, http) = await probeGET(url),
+                  (200...299).contains(http.statusCode) else { continue }
+            let text = String(decoding: data.prefix(4096), as: UTF8.self).lowercased()
 
-            do {
-                let (data, response) = try await probeSession.data(for: request)
-                guard let http = response as? HTTPURLResponse else { continue }
-                guard (200...399).contains(http.statusCode) else { continue }
-                let text = String(decoding: data.prefix(4096), as: UTF8.self).lowercased()
-
-                if text.contains("kvmd") || text.contains("glkvm") || text.contains("comet") || text.contains("kvm") {
-                    return true
-                }
-            } catch {
-                continue
+            if text.contains("kvmd") || text.contains("glkvm") || text.contains("comet") || text.contains("kvm") {
+                return true
             }
         }
 
@@ -534,55 +542,202 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
     
     private func discoverTailscaleDevices() async -> [KVMDevice] {
-        var devices: [KVMDevice] = []
-        
-        // Check if Tailscale is available and discover devices on Tailscale network
-        let tailscaleHosts = await getTailscaleHosts()
-        
-        for host in tailscaleHosts {
-            if let device = await checkTailscaleKVM(host: host) {
-                devices.append(device)
-            }
+        let hosts = await getTailscaleHosts()
+        return await boundedConcurrentMap(hosts, limit: 32) { host in
+            await self.checkTailscaleKVM(host)
         }
-        
-        return devices
     }
-    
-    private func getTailscaleHosts() async -> [String] {
-        // Get Tailscale network hosts
-        // This would typically involve calling tailscale API or parsing status output
-        return []
+
+    private struct TailscaleHost {
+        let name: String
+        let ip: String?
     }
-    
-    private func checkTailscaleKVM(host: String) async -> KVMDevice? {
-        // Check common KVM ports on Tailscale hosts
-        let ports = [8443, 8080, 443]
-        
+
+    private func getTailscaleHosts() async -> [TailscaleHost] {
+        let paths = [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ]
+        guard let executable = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return []
+        }
+
+        let output = await Task.detached(priority: .utility) { () -> Data? in
+            let task = Process()
+            let pipe = Pipe()
+            task.executableURL = URL(fileURLWithPath: executable)
+            task.arguments = ["status", "--json"]
+            task.standardOutput = pipe
+            task.standardError = FileHandle.nullDevice
+            guard (try? task.run()) != nil else { return nil }
+            let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: timeout)
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            timeout.cancel()
+            return task.terminationStatus == 0 ? data : nil
+        }.value
+
+        guard let output,
+              let status = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
+              status["BackendState"] as? String == "Running",
+              let peers = status["Peer"] as? [String: [String: Any]] else { return [] }
+
+        return peers.values.compactMap { peer in
+            guard peer["Online"] as? Bool == true else { return nil }
+            let dnsName = (peer["DNSName"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let ip = (peer["TailscaleIPs"] as? [String])?.first(where: { !$0.contains(":") })
+            let name = dnsName.flatMap { $0.isEmpty ? nil : $0 } ?? ip
+            guard let name else { return nil }
+            return TailscaleHost(name: name, ip: ip)
+        }
+    }
+
+    private func checkTailscaleKVM(_ host: TailscaleHost) async -> KVMDevice? {
+        let ports = [443, 8443, 8080]
         for port in ports {
-            if let device = await checkKVMService(host: host, port: port) {
-                var tailscaleDevice = device
-                tailscaleDevice.type = .tailscale
-                tailscaleDevice.name = "\(device.name) (Tailscale)"
-                return tailscaleDevice
+            guard await probeTCPPortOpen(host: host.name, port: port, timeout: 1.5) else { continue }
+            if var device = await checkKVMService(host: host.name, port: port) {
+                device.hostName = host.name.split(separator: ".").first.map(String.init)
+                device.ipAddress = host.ip
+                return device
             }
         }
-        
         return nil
+    }
+
+    private func addDiscoveryIdentity(to devices: [KVMDevice]) async -> [KVMDevice] {
+        await withTaskGroup(of: (Int, KVMDevice).self) { group in
+            for (index, device) in devices.enumerated() {
+                group.addTask { (index, await Self.addDiscoveryIdentity(to: device)) }
+            }
+            var identified = devices
+            for await (index, device) in group { identified[index] = device }
+            return identified
+        }
+    }
+
+    nonisolated private static func addDiscoveryIdentity(to device: KVMDevice) async -> KVMDevice {
+        async let fingerprint = certificateFingerprint(for: device)
+        async let resolved = resolve(host: device.host)
+        var device = device
+        device.certificateFingerprint = await fingerprint
+        let (hostName, ipAddress) = await resolved
+        device.hostName = device.hostName ?? hostName
+        device.ipAddress = device.ipAddress ?? ipAddress
+        return device
+    }
+
+    nonisolated private static func certificateFingerprint(for device: KVMDevice) async -> String? {
+        if let pin = DeviceCertificatePins.pin(host: device.host, port: device.port) { return pin }
+        guard GLKVMClient.defaultHTTPScheme(for: device.port) == "https",
+              let client = try? GLKVMClient(host: device.host, port: device.port, authToken: nil, timeout: 2) else {
+            return nil
+        }
+        do {
+            try await client.authCheck()
+        } catch let mismatch as DeviceCertificateMismatch {
+            return mismatch.presentedFingerprint
+        } catch {
+            // The TLS handshake still records the certificate when HTTP fails.
+        }
+        return client.serverCertificateFingerprint
+    }
+
+    nonisolated private static func resolve(host: String) async -> (String?, String?) {
+        await Task.detached(priority: .utility) {
+            if IPv4Address(host) != nil || IPv6Address(host) != nil {
+                return (reverseLookup(host), host)
+            }
+            return (shortHostName(host), forwardLookup(host))
+        }.value
+    }
+
+    nonisolated private static func shortHostName(_ name: String) -> String {
+        let trimmed = name.hasSuffix(".") ? String(name.dropLast()) : name
+        return trimmed.split(separator: ".").first.map(String.init) ?? trimmed
+    }
+
+    nonisolated private static func reverseLookup(_ host: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST
+        hints.ai_family = AF_UNSPEC
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let address = result else { return nil }
+        defer { freeaddrinfo(address) }
+
+        var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(
+            address.pointee.ai_addr,
+            address.pointee.ai_addrlen,
+            &buffer,
+            socklen_t(buffer.count),
+            nil,
+            0,
+            NI_NAMEREQD
+        ) == 0 else { return nil }
+        return shortHostName(String(cString: buffer))
+    }
+
+    nonisolated private static func forwardLookup(_ host: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        var fallback: String?
+        while let address = cursor {
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(
+                address.pointee.ai_addr,
+                address.pointee.ai_addrlen,
+                &buffer,
+                socklen_t(buffer.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            ) == 0 {
+                let value = String(cString: buffer)
+                if address.pointee.ai_family == AF_INET { return value }
+                fallback = fallback ?? value
+            }
+            cursor = address.pointee.ai_next
+        }
+        return fallback
     }
     
     private func removeDuplicates(from devices: [KVMDevice]) -> [KVMDevice] {
-        var uniqueDevices: [KVMDevice] = []
-        var seenHosts: Set<String> = []
-        
-        for device in devices {
-            let hostKey = "\(device.host):\(device.port)"
-            if !seenHosts.contains(hostKey) {
-                seenHosts.insert(hostKey)
-                uniqueDevices.append(device)
+        var uniqueAddresses: [KVMDevice] = []
+        var indexByAddress: [String: Int] = [:]
+
+        for var device in devices {
+            device.certificateFingerprint = device.certificateFingerprint
+                ?? DeviceCertificatePins.pin(host: device.host, port: device.port)
+            let address = "\(device.host):\(device.port)"
+            if let index = indexByAddress[address] {
+                uniqueAddresses[index].certificateFingerprint = uniqueAddresses[index].certificateFingerprint
+                    ?? device.certificateFingerprint
+                if uniqueAddresses[index].hostName == nil { uniqueAddresses[index].hostName = device.hostName }
+                if uniqueAddresses[index].ipAddress == nil { uniqueAddresses[index].ipAddress = device.ipAddress }
+            } else {
+                indexByAddress[address] = uniqueAddresses.count
+                uniqueAddresses.append(device)
             }
         }
-        
-        return uniqueDevices
+
+        var merged: [KVMDevice] = []
+        var seenFingerprints = Set<String>()
+        for device in uniqueAddresses {
+            // Same KVM at another address: keep the first entry as it is. Copying the other
+            // address's IP would label a Tailscale entry with a LAN IP it never connects to.
+            if let fingerprint = device.certificateFingerprint,
+               !seenFingerprints.insert(fingerprint).inserted { continue }
+            merged.append(device)
+        }
+        return merged
     }
     
     @discardableResult
@@ -629,6 +784,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         if connectedDevice?.host == host, connectedDevice?.port == port {
             connectedDevice = nil
             glkvmClient = nil
+        }
+        if let last = readLastSession(), last.host == host, last.port == port {
+            clearLastSession()
         }
     }
     
@@ -725,9 +883,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         let tokenInKeychain = await storeToken(of: finalDevice)
+        try Task.checkCancellation()
         let persisted = persistDevice(finalDevice, tokenInKeychain: tokenInKeychain)
         connectedDevice = persisted
         glkvmClient = client
+        writeLastSession(LastSession(host: persisted.host, port: persisted.port))
         return persisted
     }
 
@@ -893,6 +1053,42 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         guard let data = try? JSONEncoder().encode(devices) else { return }
         UserDefaults.standard.set(data, forKey: Self.savedDevicesKey)
     }
+
+    var lastSessionDevice: KVMDevice? {
+        guard let session = readLastSession() else { return nil }
+        if let device = availableDevices.first(where: {
+            $0.host == session.host && $0.port == session.port
+        }) {
+            return device
+        }
+        guard let record = readPersistedDevices().first(where: {
+            $0.host == session.host && $0.port == session.port
+        }) else { return nil }
+        return KVMDevice(
+            id: savedDeviceId(host: record.host, port: record.port),
+            name: record.name,
+            host: record.host,
+            port: record.port,
+            type: record.type,
+            authToken: record.authToken,
+            capabilities: record.capabilities,
+            pasteKeymap: record.pasteKeymap
+        )
+    }
+
+    private func readLastSession() -> LastSession? {
+        guard let data = UserDefaults.standard.data(forKey: Self.lastSessionKey) else { return nil }
+        return try? JSONDecoder().decode(LastSession.self, from: data)
+    }
+
+    private func writeLastSession(_ session: LastSession) {
+        guard let data = try? JSONEncoder().encode(session) else { return }
+        UserDefaults.standard.set(data, forKey: Self.lastSessionKey)
+    }
+
+    private func clearLastSession() {
+        UserDefaults.standard.removeObject(forKey: Self.lastSessionKey)
+    }
     
     private func validateDeviceConnection(_ device: KVMDevice) async throws -> Bool {
         guard let port = NWEndpoint.Port(rawValue: UInt16(device.port)) else {
@@ -947,6 +1143,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     func disconnectFromDevice() {
         connectedDevice = nil
         glkvmClient = nil
+        clearLastSession()
     }
     
     deinit {
@@ -967,6 +1164,21 @@ struct KVMDevice: Identifiable, Codable {
     let capabilities: Set<KVMCapability>
     /// Keyboard layout (kvmd keymap name) used to type pasted text; `nil` uses the device's keymap.
     var pasteKeymap: String? = nil
+    var certificateFingerprint: String? = nil
+    var hostName: String? = nil
+    var ipAddress: String? = nil
+
+    var displayName: String {
+        guard hostName != nil || ipAddress != nil else { return name }
+        let kind = type == .glinetComet ? "GLKVM" : type.displayName
+        let hostLabel = hostName ?? host
+        let format: (String) -> String = { value in
+            let value = value.contains(":") ? "[\(value)]" : value
+            return port == 443 ? value : "\(value):\(port)"
+        }
+        guard let ipAddress, ipAddress != hostLabel else { return "\(kind) @ \(format(hostLabel))" }
+        return "\(kind) @ \(format(hostLabel)) · \(format(ipAddress))"
+    }
     
     var connectionString: String {
         return "\(host):\(port)"

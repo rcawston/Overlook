@@ -35,6 +35,8 @@ struct ContentView: View {
 
     @State private var showingConnections = false
     @State private var didAutoOpenConnections = false
+    @State private var restoreTarget: KVMDevice?
+    @State private var restoreTask: Task<Void, Never>?
 
     @State private var pausedCaptureKeyboardWasEnabled: Bool?
     @State private var pausedCaptureMouseWasEnabled: Bool?
@@ -62,30 +64,28 @@ struct ContentView: View {
     }
 
     private var windowTitle: String {
-        let device = kvmDeviceManager.connectedDevice
+        let device = kvmDeviceManager.connectedDevice ?? restoreTarget
 
         if isCleanView {
             // The title is hidden in clean view, but meeting apps list windows by title.
             // Keep it stable and descriptive instead of showing live stats.
             if let device {
-                return "Overlook – \(device.name)"
+                return "Overlook – \(device.displayName)"
             }
             return "Overlook"
         }
 
         let deviceLabel: String
         if let device {
-            if device.type == .glinetComet {
-                deviceLabel = "GLKVM"
-            } else {
-                deviceLabel = device.type.displayName
-            }
+            deviceLabel = device.displayName
         } else {
             deviceLabel = "Overlook"
         }
 
         let connectionState: String
-        if device == nil || isConnected == false {
+        if restoreTarget != nil && !isConnected {
+            connectionState = "Reconnecting"
+        } else if device == nil || isConnected == false {
             connectionState = "Disconnected"
         } else {
             connectionState = "Connected"
@@ -253,7 +253,7 @@ struct ContentView: View {
                     isConnected: isConnected,
                     isScanning: kvmDeviceManager.isScanning,
                     devices: kvmDeviceManager.availableDevices,
-                    connectedDeviceName: kvmDeviceManager.connectedDevice?.name,
+                    connectedDeviceName: kvmDeviceManager.connectedDevice?.displayName,
                     selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
                     latency: webRTCManager.latency,
                     videoSize: webRTCManager.videoSize,
@@ -313,6 +313,12 @@ struct ContentView: View {
 
             updateInputCaptureForUIOverlays()
 
+            if !didAutoOpenConnections, !isConnected, let device = kvmDeviceManager.lastSessionDevice {
+                didAutoOpenConnections = true
+                restoreTarget = device
+                connectToDevice(device, restoring: true)
+            }
+
             if !didAutoOpenConnections, !isConnected {
                 didAutoOpenConnections = true
                 showingConnections = true
@@ -345,6 +351,11 @@ struct ContentView: View {
         }
         .onReceive(kvmDeviceManager.$glkvmClient) { client in
             inputManager.setGLKVMClient(client)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .overlookUserConnectionStarted)) { _ in
+            restoreTask?.cancel()
+            restoreTask = nil
+            restoreTarget = nil
         }
         .background(WindowSizeControllerAttacher(controller: windowSizeController))
         .focusedSceneObject(windowSizeController)
@@ -522,10 +533,21 @@ struct ContentView: View {
         inputManager.isViewOnly
     }
 
-    private func connectToDevice(_ device: KVMDevice, password: String? = nil, rememberPassword: Bool? = nil) {
-        Task {
+    private func connectToDevice(
+        _ device: KVMDevice,
+        password: String? = nil,
+        rememberPassword: Bool? = nil,
+        restoring: Bool = false
+    ) {
+        if !restoring {
+            restoreTask?.cancel()
+            restoreTask = nil
+            restoreTarget = nil
+        }
+        let task = Task {
             do {
                 let connectedDevice = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
+                try Task.checkCancellation()
                 await MainActor.run {
                     suppressDeviceAutoConnect = true
                     selectedDevice = connectedDevice
@@ -558,6 +580,8 @@ struct ContentView: View {
                     isConnected = false
                     pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 if let kvmError = error as? KVMError, kvmError.promptsForPassword {
                     // Prefill only; the password is sent when the user clicks Connect.
@@ -578,9 +602,16 @@ struct ContentView: View {
                         connectionErrorMessage = describeConnectionError(error)
                     }
                 }
-                return
+            }
+            if restoring {
+                await MainActor.run {
+                    restoreTarget = nil
+                    restoreTask = nil
+                    if !isConnected { showingConnections = true }
+                }
             }
         }
+        if restoring { restoreTask = task }
     }
 
     /// Rebuilds the device WebSocket (input, and what keeps the streamer running) and the
@@ -1297,7 +1328,7 @@ struct ConnectionsPopoverView: View {
             Picker("Device", selection: $selectedDevice) {
                 Text("Select Device").tag(nil as KVMDevice?)
                 ForEach(devices) { device in
-                    Text(device.name).tag(device as KVMDevice?)
+                    Text(device.displayName).tag(device as KVMDevice?)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1335,7 +1366,7 @@ struct ConnectionsPopoverView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(connectedDeviceName ?? (selectedDevice?.name ?? "No Device"))
+                Text(connectedDeviceName ?? (selectedDevice?.displayName ?? "No Device"))
                     .font(.caption)
 
                 HStack {
