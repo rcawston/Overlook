@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var isCleanView = false
     @State private var isShowingOCRResult = false
     @State private var showingSettings = false
+    @State private var powerControls: ATXPower?
     @State private var selectedText = ""
 
     @State private var showingManualConnect = false
@@ -207,6 +208,7 @@ struct ContentView: View {
                             .help(isOCRModeEnabled ? "Disable OCR Selection" : "Enable OCR Selection")
 
                             viewOnlyToggleButton
+                            powerButton
 
                             Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
                                 Image(systemName: "gearshape")
@@ -324,6 +326,12 @@ struct ContentView: View {
         .onChange(of: showingConnections) { _, _ in
             updateInputCaptureForUIOverlays()
         }
+        .onChange(of: powerControls?.id) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: powerControls?.active) { _, active in
+            if active == false { powerControls = nil }
+        }
         .onChange(of: inputManager.usesExclusiveKeyboard) { _, exclusive in
             if !exclusive && isConnected && !isViewOnly {
                 isInputCapturePausedForUI = true
@@ -388,6 +396,9 @@ struct ContentView: View {
 
     private func sessionPresentations(_ content: some View) -> some View {
         content
+        .sheet(item: $powerControls) { control in
+            ATXPowerSheet(control: control)
+        }
         .sheet(isPresented: $isShowingOCRResult) {
             OCRResultView(selectedText: $selectedText)
         }
@@ -497,6 +508,7 @@ struct ContentView: View {
                 cleanViewButton
 
                 viewOnlyToggleButton
+                powerButton
 
                 Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
                     Image(systemName: "gearshape")
@@ -505,6 +517,31 @@ struct ContentView: View {
                 .help("Settings")
             }
         }
+    }
+
+    private var powerButton: some View {
+        Button {
+            let manager = kvmDeviceManager
+            let input = inputManager
+            guard !input.isViewOnly, !isReconnecting, let device = manager.connectedDevice,
+                  let client = manager.glkvmClient else { return }
+            let deviceID = device.id
+            input.releaseExclusiveControl()
+            powerControls = ATXPower(
+                target: "\(device.name) (\(device.connectionString))",
+                read: { try await client.getAtxState() },
+                press: { try await client.performATXAction($0) },
+                isCurrent: {
+                    manager.connectedDevice?.id == deviceID && manager.glkvmClient === client && !input.isViewOnly
+                }
+            )
+        } label: {
+            Image(systemName: "power")
+        }
+        .disabled(kvmDeviceManager.connectedDevice == nil || kvmDeviceManager.glkvmClient == nil ||
+                  isReconnecting || isViewOnly || showingSettings || showingConnections)
+        .help(isViewOnly ? "Switch to Control to use ATX power" : "ATX power and restart")
+        .accessibilityLabel("ATX power and restart")
     }
 
     private var cleanViewButton: some View {
@@ -757,7 +794,7 @@ struct ContentView: View {
     @MainActor
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
-        let overlayOpen = showingSettings || showingConnections || inputManager.pasteErrorMessage != nil
+        let overlayOpen = showingSettings || showingConnections || powerControls != nil || inputManager.pasteErrorMessage != nil
         if inputManager.usesExclusiveKeyboard {
             if overlayOpen { inputManager.releaseExclusiveControl() }
             isInputCapturePausedForUI = false

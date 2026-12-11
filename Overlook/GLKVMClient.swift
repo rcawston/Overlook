@@ -246,7 +246,8 @@ final class GLKVMClient {
 
     /// With `allowInsecureTLS`, the device's self-signed certificate is accepted if it matches
     /// the pin for `host:port` (see `DeviceTLSDelegate`); otherwise the system's checks apply.
-    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true) throws {
+    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true,
+         configuration: URLSessionConfiguration = .default) throws {
         let scheme = Self.defaultHTTPScheme(for: port)
         guard let url = URL(string: "\(scheme)://\(host):\(port)") else {
             throw ClientError.invalidBaseURL
@@ -255,7 +256,7 @@ final class GLKVMClient {
         self.baseURL = url
         self.authToken = authToken
 
-        let config = URLSessionConfiguration.default
+        let config = configuration.copy() as! URLSessionConfiguration
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
@@ -324,11 +325,12 @@ final class GLKVMClient {
         query: [URLQueryItem] = [],
         body: Data? = nil,
         contentType: String? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         responseType: Response.Type
     ) async throws -> Response {
         let url = try makeURL(path: path, queryItems: query)
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: cachePolicy)
         request.httpMethod = method
         request.httpBody = body
 
@@ -970,58 +972,30 @@ extension GLKVMClient {
 }
 
 extension GLKVMClient {
-    enum AtxPowerAction: String {
-        case on
-        case off
-        case offHard = "off_hard"
-        case resetHard = "reset_hard"
-    }
-
-    enum AtxButton: String {
-        case power
-        case powerLong = "power_long"
-        case reset
-    }
-
-    func getAtxState() async throws -> GLKVMJSONObject {
+    func getAtxState() async throws -> ATXState {
         let response = try await request(
             method: "GET",
             path: "api/atx",
-            responseType: GLKVMResponse<GLKVMJSONObject>.self
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<ATXState>.self
         )
+        guard response.ok else { throw ATXError.rejected }
         return response.result
     }
 
-    func atxPower(_ action: AtxPowerAction, wait: Bool? = nil) async throws {
-        var query: [URLQueryItem] = [URLQueryItem(name: "action", value: action.rawValue)]
-        if let wait {
-            query.append(URLQueryItem(name: "wait", value: wait ? "true" : "false"))
+    // The GL.iNet console sends a single click with the front-panel button name.
+    func performATXAction(_ button: ATXButton) async throws {
+        do {
+            let response = try await request(
+                method: "POST",
+                path: "api/atx/click",
+                query: [URLQueryItem(name: "button", value: button.rawValue)],
+                responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            )
+            guard response.ok else { throw ATXError.rejected }
+        } catch ClientError.httpError(let code, _) {
+            throw ATXError.httpStatus(code)
         }
-        _ = try await request(
-            method: "POST",
-            path: "api/atx/power",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
-    }
-
-    func atxClick(_ button: AtxButton, wait: Bool? = nil) async throws {
-        var query: [URLQueryItem] = [
-            URLQueryItem(name: "button", value: button.rawValue),
-        ]
-        if let wait {
-            query.append(URLQueryItem(name: "wait", value: wait ? "true" : "false"))
-        }
-        _ = try await request(
-            method: "POST",
-            path: "api/atx/click",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
     }
 }
 
