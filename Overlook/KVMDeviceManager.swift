@@ -967,6 +967,15 @@ struct KVMDevice: Identifiable, Codable {
     let capabilities: Set<KVMCapability>
     /// Keyboard layout (kvmd keymap name) used to type pasted text; `nil` uses the device's keymap.
     var pasteKeymap: String? = nil
+
+    /// Resolve against the live list so the picker and its actions always use the
+    /// same device. Discovery and saving can give the same endpoint a new ID.
+    static func selection(in devices: [KVMDevice], preferring choice: KVMDevice?) -> KVMDevice? {
+        guard let choice else { return devices.first }
+        return devices.first { $0.id == choice.id }
+            ?? devices.first { $0.host == choice.host && $0.port == choice.port }
+            ?? devices.first
+    }
     
     var connectionString: String {
         return "\(host):\(port)"

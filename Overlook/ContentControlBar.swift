@@ -1,66 +1,222 @@
 import SwiftUI
 
+/// The title bar and the floating full-screen controls share the same actions and state.
 struct ContentControlBar: View {
-    @Binding var selectedDevice: KVMDevice?
+    enum Layout: String {
+        case labeled, compact, icons, menu, minimal
 
-    let devices: [KVMDevice]
-    let isScanning: Bool
-    let isConnected: Bool
-    let isOCRModeEnabled: Bool
+        init(width: CGFloat) {
+            // Reserve space for the traffic lights, the device name and live statistics.
+            switch width {
+            case 1020...: self = .labeled
+            case 740...: self = .compact
+            case 520...: self = .icons
+            case 380...: self = .menu
+            default: self = .minimal
+            }
+        }
+    }
 
-    @Binding var showingSettings: Bool
-    @Binding var showingManualConnect: Bool
+    enum Action: CaseIterable {
+        case devices, fit, clean, copyText, viewOnly, power, settings
 
-    let onDeviceChanged: (KVMDevice?) -> Void
-    let onScan: () -> Void
-    let onToggleOCR: () -> Void
-    let onToggleConnection: () -> Void
+        var title: String {
+            switch self {
+            case .devices: "Devices"
+            case .fit: "Fit"
+            case .clean: "Clean View"
+            case .copyText: "Copy Text"
+            case .viewOnly: "View Only"
+            case .power: "Power Controls"
+            case .settings: "Settings"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .devices: "display.2"
+            case .fit: "arrow.up.left.and.arrow.down.right"
+            case .clean: "rectangle.dashed"
+            case .copyText: "text.viewfinder"
+            case .viewOnly: "eye"
+            case .power: "power"
+            case .settings: "gearshape"
+            }
+        }
+    }
+
+    let layout: Layout
+    let fullscreen: Bool
+    let connected: Bool
+    let connecting: Bool
+    let reconnecting: Bool
+    let devicesOpen: Bool
+    let canFit: Bool
+    let selectingText: Bool
+    let viewOnly: Bool
+    let canOpenPower: Bool
+    let perform: (Action) -> Void
 
     var body: some View {
-        HStack {
-            Picker("Device", selection: $selectedDevice) {
-                Text("Select Device").tag(nil as KVMDevice?)
-                ForEach(devices) { device in
-                    Text(device.name).tag(device as KVMDevice?)
+        Group {
+            if layout == .menu || layout == .minimal {
+                cluster { compactMenu }
+            } else {
+                HStack(spacing: 8) {
+                    cluster { control(.devices) }
+                    cluster {
+                        control(.fit)
+                        if !fullscreen {
+                            divider
+                            control(.clean)
+                        }
+                    }
+                    cluster {
+                        control(.copyText)
+                        divider
+                        control(.viewOnly)
+                    }
+                    cluster { control(.power) }
+                    cluster { control(.settings) }
                 }
             }
-            .frame(width: 200)
-            .onChange(of: selectedDevice) { _, newDevice in
-                onDeviceChanged(newDevice)
-            }
-
-            Button("Scan") {
-                onScan()
-            }
-            .disabled(isScanning)
-            .help("Scan for devices on the network")
-
-            Button("Manual Connect…") {
-                showingManualConnect = true
-            }
-            .help("Manually enter a device host/IP")
-
-            Spacer()
-
-            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
-                Image(systemName: "gearshape")
-            }
-            .disabled(!isConnected)
-            .help("Settings")
-
-            Button(action: onToggleOCR) {
-                Image(systemName: isOCRModeEnabled ? "text.viewfinder" : "doc.text")
-            }
-            .disabled(!isConnected)
-            .help(isOCRModeEnabled ? "Disable OCR Selection" : "Enable OCR Selection")
-
-            Button(action: onToggleConnection) {
-                Image(systemName: isConnected ? "personalhotspot.slash" : "personalhotspot")
-            }
-            .disabled(selectedDevice == nil)
-            .help(isConnected ? "Disconnect" : "Connect")
         }
-        .padding()
-        .background(Color(NSColor.controlBackgroundColor))
+        .fixedSize()
+    }
+
+    private func cluster<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 2, content: content)
+            .padding(2)
+            .background(.primary.opacity(0.055), in: Capsule())
+            .overlay(Capsule().strokeBorder(.primary.opacity(0.09)).allowsHitTesting(false))
+    }
+
+    private var divider: some View {
+        Rectangle().fill(.primary.opacity(0.15)).frame(width: 1, height: 12)
+    }
+
+    private var connectionStatus: String {
+        if reconnecting { return "Reconnecting" }
+        if connecting { return "Connecting" }
+        return connected ? "Connected" : "Disconnected"
+    }
+
+    private func enabled(_ action: Action) -> Bool {
+        switch action {
+        case .devices: true
+        case .fit: canFit
+        case .clean: !fullscreen
+        case .copyText, .viewOnly: connected
+        case .power: canOpenPower
+        case .settings: !connecting
+        }
+    }
+
+    private func selected(_ action: Action) -> Bool {
+        switch action {
+        case .devices: devicesOpen
+        case .copyText: selectingText
+        case .viewOnly: viewOnly
+        default: false
+        }
+    }
+
+    private func hint(_ action: Action) -> String {
+        switch action {
+        case .devices: "Connections · \(connectionStatus)"
+        case .fit: "Fit window to guest resolution"
+        case .clean: "Hide window controls. Press ⌃⌘C to restore them."
+        case .copyText: selectingText ? "Stop selecting text" : "Select text on the remote screen to copy it to your Mac"
+        case .viewOnly: viewOnly ? "Resume keyboard and mouse control (⇧⌘M)" : "Pause keyboard and mouse control (⇧⌘M)"
+        case .power: viewOnly ? "Switch to Control to use ATX power" : "Open power and restart controls"
+        case .settings: "Settings (⌘,)"
+        }
+    }
+
+    private func control(_ action: Action) -> some View {
+        let active = selected(action)
+        let labeled = layout == .labeled && action != .power && action != .settings
+            || layout == .compact && (action == .devices || action == .viewOnly)
+        return Button {
+            perform(action)
+        } label: {
+            HStack(spacing: 5) {
+                if action == .devices && labeled && (connected || connecting || reconnecting) {
+                    Circle().fill(connecting || reconnecting ? Color.orange : .green)
+                        .frame(width: 7, height: 7)
+                } else {
+                    Image(systemName: action == .viewOnly && active ? "eye.fill" : action.symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 16)
+                }
+                if labeled {
+                    Text(action.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if action == .devices {
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                }
+            }
+            .padding(.horizontal, labeled ? 9 : 6)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlStyle(active: active, power: action == .power))
+        .disabled(!enabled(action))
+        .help(hint(action))
+        .accessibilityLabel(action == .devices ? "Devices, \(connectionStatus)" : action.title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    // At very small window sizes keep every command reachable without clipping the title bar.
+    private var compactMenu: some View {
+        Menu {
+            ForEach(Action.allCases, id: \.self) { action in
+                if action != .clean || !fullscreen {
+                    if action == .fit || action == .copyText || action == .power { Divider() }
+                    Button {
+                        perform(action)
+                    } label: {
+                        Label(action.title, systemImage: selected(action) ? "checkmark" : action.symbol)
+                    }
+                    .disabled(!enabled(action))
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "ellipsis.circle").font(.system(size: 14, weight: .medium))
+                if layout == .menu {
+                    Text("Controls").font(.system(size: 12, weight: .medium))
+                }
+            }
+            .padding(.horizontal, layout == .menu ? 9 : 6)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(minWidth: layout == .menu ? 88 : 28, minHeight: 24)
+        .help("Viewer controls")
+        .accessibilityLabel("Viewer controls")
+    }
+
+    private struct ControlStyle: ButtonStyle {
+        let active: Bool
+        let power: Bool
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovered = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            let highlight = hovered && enabled
+            let tint = power && highlight ? Color.red : Color.primary
+            configuration.label
+                .foregroundStyle(active ? Color.white : tint)
+                .background {
+                    Capsule().fill(active ? Color.accentColor : tint.opacity(highlight ? 0.1 : 0))
+                    if configuration.isPressed { Capsule().fill(.black.opacity(0.15)) }
+                }
+                .opacity(enabled ? 1 : 0.38)
+                .onHover { hovered = $0 }
+        }
     }
 }

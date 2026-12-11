@@ -130,7 +130,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         menu?.addItem(NSMenuItem.separator())
         
         // Quick actions
-        let connectItem = NSMenuItem(title: "Quick Connect", action: #selector(showQuickConnect), keyEquivalent: "k")
+        let connectItem = NSMenuItem(title: "Manual Connect…", action: #selector(showQuickConnect), keyEquivalent: "k")
         connectItem.target = self
         menu?.addItem(connectItem)
         
@@ -149,7 +149,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         menu?.addItem(NSMenuItem.separator())
         
         // Preferences
-        let prefsItem = NSMenuItem(title: "Preferences...", action: #selector(showPreferences), keyEquivalent: ",")
+        let prefsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         prefsItem.target = self
         menu?.addItem(prefsItem)
         
@@ -336,12 +336,14 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         if popover == nil {
             popover = NSPopover()
-            popover?.contentSize = NSSize(width: 300, height: 400)
+            popover?.contentSize = NSSize(width: 362, height: 326)
             popover?.behavior = .transient
             popover?.contentViewController = NSHostingController(
                 rootView: MenuBarView(
                     kvmDeviceManager: kvmDeviceManager,
-                    onShowWindow: { [weak self] in self?.showMainWindow() },
+                    onShowWindow: { [weak self] in self?.closePopover(); self?.showMainWindow() },
+                    onSettings: { [weak self] in self?.showSettings() },
+                    onManualConnect: { [weak self] in self?.showQuickConnect() },
                     onScan: { [weak self] in self?.kvmDeviceManager.scanForDevices() },
                     onConnect: { [weak self] device in
                         guard let self else { return }
@@ -353,7 +355,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                     },
                     onForget: { [weak self] device in
                         guard let self else { return }
-                        self.kvmDeviceManager.forgetDevice(device)
+                        self.confirmForget(device)
                     }
                 )
             )
@@ -457,6 +459,13 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     @objc private func showQuickConnect() {
+        closePopover()
+        showMainWindow()
+        if NSApp.keyWindow?.contentView != nil {
+            NotificationCenter.default.post(name: .overlookManualConnect, object: nil)
+            return
+        }
+        // Keep Quick Connect available from the menu bar if the viewer was closed.
         let alert = NSAlert()
         alert.messageText = "Quick Connect"
         alert.informativeText = "Enter the IP/host and port of your KVM device"
@@ -527,8 +536,12 @@ class MenuBarAgent: NSObject, ObservableObject {
         }
     }
     
-    @objc private func showPreferences() {
+    @objc private func showSettings() {
+        closePopover()
         showMainWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .overlookOpenSettings, object: nil)
+        }
     }
     
     @objc private func showAddDevice() {
@@ -575,12 +588,30 @@ class MenuBarAgent: NSObject, ObservableObject {
             showError(title: "Cannot forget", message: "Disconnect before forgetting this device.")
             return
         }
-        kvmDeviceManager.forgetDevice(device)
+        confirmForget(device)
+    }
+
+    private func confirmForget(_ device: KVMDevice, passwordOnly: Bool = false) {
+        closePopover()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = passwordOnly ? "Forget saved password?" : "Forget this device?"
+        alert.informativeText = passwordOnly
+            ? "Remove the password for \(device.name) from Keychain?"
+            : "Remove \(device.name), its saved sign-in information and certificate from this Mac?"
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: passwordOnly ? "Forget Password" : "Forget Device").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        if passwordOnly {
+            kvmDeviceManager.forgetSavedPassword(for: device)
+        } else if kvmDeviceManager.connectedDevice?.connectionString != device.connectionString {
+            kvmDeviceManager.forgetDevice(device)
+        }
     }
 
     @objc private func forgetSavedPassword(_ sender: NSMenuItem) {
         guard let device = sender.representedObject as? KVMDevice else { return }
-        kvmDeviceManager.forgetSavedPassword(for: device)
+        confirmForget(device, passwordOnly: true)
     }
 
     @objc private func removeManualDevice(_ sender: NSMenuItem) {
@@ -677,6 +708,8 @@ struct MenuBarView: View {
     @ObservedObject var kvmDeviceManager: KVMDeviceManager
 
     let onShowWindow: () -> Void
+    let onSettings: () -> Void
+    let onManualConnect: () -> Void
     let onScan: () -> Void
     let onConnect: (KVMDevice) -> Void
     let onDisconnect: () -> Void
@@ -684,30 +717,30 @@ struct MenuBarView: View {
     
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                Image(systemName: "display.2")
-                    .font(.title2)
-                Text("Overlook")
-                    .font(.headline)
-                Spacer()
-                Button("Show") {
-                    onShowWindow()
+            HStack(spacing: 10) {
+                Image(systemName: "display.2").font(.title2).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Overlook").font(.headline)
+                    Text(kvmDeviceManager.connectedDevice == nil ? "Disconnected" : "Connected")
+                        .foregroundStyle(.secondary).font(.callout)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Spacer()
+                Button("Open Overlook", action: onShowWindow).controlSize(.small)
+                Button(action: onSettings) { Image(systemName: "gearshape") }
+                    .buttonStyle(.borderless).accessibilityLabel("Settings").help("Settings")
             }
-            .padding()
-            
+            .padding(14)
             Divider()
-            
-            // Device list
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if kvmDeviceManager.availableDevices.isEmpty {
-                        Text("No devices found")
-                            .foregroundColor(.secondary)
-                            .padding()
+                        VStack(spacing: 8) {
+                            Image(systemName: "display.2").font(.largeTitle).foregroundStyle(.secondary)
+                            Text(kvmDeviceManager.isScanning ? "Scanning…" : "No devices available").font(.headline)
+                            Text("Scan the network or enter an address below.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 140)
                     } else {
                         ForEach(kvmDeviceManager.availableDevices) { device in
                             MenuBarDeviceRow(
@@ -734,23 +767,16 @@ struct MenuBarView: View {
             
             Divider()
             
-            // Actions
-            HStack {
-                Button("Scan") {
-                    onScan()
-                }
-                .buttonStyle(.bordered)
-                
+            HStack(spacing: 10) {
+                Button(kvmDeviceManager.isScanning ? "Scanning…" : "Scan", action: onScan)
+                    .disabled(kvmDeviceManager.isScanning)
+                Button("Manual Connect…", action: onManualConnect)
                 Spacer()
-                
-                Button("Quit") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .buttonStyle(.borderedProminent)
+                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.borderless)
             }
-            .padding()
+            .padding(14)
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 362, height: 326)
     }
 }
 
@@ -767,10 +793,12 @@ struct MenuBarDeviceRow: View {
         HStack {
             VStack(alignment: .leading) {
                 Text(device.name)
-                    .font(.subheadline)
+                    .lineLimit(1).truncationMode(.middle).help(device.name)
+                    .font(.body)
                     .fontWeight(.medium)
                 
                 Text(device.connectionString)
+                    .lineLimit(1).truncationMode(.middle).help(device.connectionString)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -784,6 +812,7 @@ struct MenuBarDeviceRow: View {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Forget saved device")
                 .help("Forget saved device")
                 .disabled(isConnected)
             } else if device.id.hasPrefix("manual-") {
@@ -807,9 +836,7 @@ struct MenuBarDeviceRow: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 4)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(6)
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 }

@@ -21,11 +21,22 @@ struct OverlookApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .windowResizability(.automatic)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    NotificationCenter.default.post(name: .overlookOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             WindowSizeCommands()
             CleanViewCommands()
             InputModeCommands()
         }
     }
+}
+
+extension Notification.Name {
+    static let overlookManualConnect = Notification.Name("overlook.manualConnect")
+    static let overlookOpenSettings = Notification.Name("overlook.openSettings")
 }
 
 struct CleanViewKey: FocusedValueKey {
