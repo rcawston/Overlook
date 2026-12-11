@@ -22,7 +22,7 @@ struct ContentControlBar: View {
 
         var title: String {
             switch self {
-            case .devices: "Devices"
+            case .devices: "Connections"
             case .fit: "Fit"
             case .clean: "Clean View"
             case .copyText: "Copy Text"
@@ -173,7 +173,7 @@ struct ContentControlBar: View {
         .buttonStyle(ControlStyle(active: active, power: action == .power))
         .disabled(!enabled(action))
         .help(hint(action))
-        .accessibilityLabel(action == .devices ? "Devices, \(connectionStatus)" : action.title)
+        .accessibilityLabel(action == .devices ? "\(action.title), \(connectionStatus)" : action.title)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -243,7 +243,7 @@ struct QuickAudioPanel: View {
             PlaybackVolumeControl(manager: manager, device: device)
             Divider()
             ConnectionAudioToggle(title: "Share Mac microphone", manager: manager, device: device, microphone: true)
-            Text("These settings are remembered for \(device.name).")
+            Text("These settings are remembered for \(device.displayName).")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let notice = manager.audioNotice {
                 Text(notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

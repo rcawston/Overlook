@@ -62,6 +62,113 @@ struct DeviceSelectionTests {
         let loaded = KVMDeviceManager(deviceDefaults: defaults)
         precondition(loaded.availableDevices.count == 2 && loaded.availableDevices.contains(saved))
         precondition(loaded.connectedDevice == nil)
-        print("Selection, save while connected, duplicate handling, and relaunch passed.")
+        manager.connectedDevice = duplicate
+        let named = manager.renameDevice(discovered, to: "  Office 💻  ")
+        precondition(named.displayName == "Office 💻" && named.name == discovered.name)
+        precondition(named.id == saved.id && named.pasteKeymap == "de")
+        precondition(manager.connectedDevice?.displayName == named.displayName)
+        precondition(manager.connectedDevice?.id == saved.id && manager.glkvmClient == nil)
+        precondition(manager.availableDevices.first { $0.id == alternate.id }?.customName == nil)
+        let manual = manager.addManualDevice(host: second.host.uppercased(), port: 443, type: .glinetComet)
+        precondition(manual.id == saved.id && manual.displayName == named.displayName)
+        let again = manager.saveManualDevice(host: second.host, port: 443, customName: "   ")
+        precondition(again.displayName == named.displayName)
+        manager.setPasteKeymap("fr", for: again)
+        let another = manager.saveManualDevice(host: second.host, port: 8443, customName: " Lab\nKVM ")
+        precondition(another.displayName == "Lab KVM" && another.id == alternate.id)
+        precondition(manager.connectedDevice?.displayName == named.displayName)
+        let reopened = KVMDeviceManager(deviceDefaults: defaults)
+        precondition(reopened.availableDevices.count == 2)
+        precondition(reopened.availableDevices.first { $0.id == saved.id }?.customName == named.customName)
+        precondition(reopened.availableDevices.first { $0.id == saved.id }?.pasteKeymap == "fr")
+        let hyphenated = reopened.renameDevice(named, to: "demo-pc")
+        precondition(reopened.renameDevice(named, to: "demo-pc").id == saved.id)
+        let confirmed = KVMDeviceManager(deviceDefaults: defaults)
+        precondition(confirmed.availableDevices.count == 2)
+        precondition(confirmed.availableDevices.first { $0.id == hyphenated.id }?.displayName == "demo-pc")
+        let cleared = reopened.renameDevice(named, to: "\n  ")
+        precondition(cleared.displayName == discovered.name && cleared.customName == nil)
+        precondition(KVMDeviceManager(deviceDefaults: defaults).availableDevices.first { $0.id == saved.id }?.customName == nil)
+
+        // A pre-alias record can still hold a token awaiting Keychain migration. A rename is local metadata only.
+        let legacy = #"[{"host":"legacy.example","port":443,"name":"Original","type":"glinet_comet","authToken":"test-only","capabilities":[],"pasteKeymap":"de"}]"#
+        let key = "overlook.saved_devices.v1"
+        defaults.set(Data(legacy.utf8), forKey: key)
+        let legacyManager = KVMDeviceManager(deviceDefaults: defaults)
+        let old = legacyManager.availableDevices[0]
+        precondition(old.customName == nil && old.displayName == "Original")
+        let renamedLegacy = legacyManager.saveManualDevice(host: old.host, port: old.port, customName: "Main PC")
+        precondition(renamedLegacy.id == old.id && renamedLegacy.displayName == "Main PC")
+        let restored = KVMDeviceManager(deviceDefaults: defaults).availableDevices[0]
+        precondition(restored.authToken == "test-only" && restored.pasteKeymap == "de" && restored.host == old.host)
+        precondition(KVMError.authenticationFailed.passwordPromptMessage(for: restored, prefilled: false).contains("Main PC (legacy.example:443)"))
+        checkAutomaticConnections()
+        print("Device selection, renaming, audio preferences and automatic connections passed.")
+    }
+
+    @MainActor private static func checkAutomaticConnections() {
+        let suite = "Overlook.StartupTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func launch() -> KVMDeviceManager { KVMDeviceManager(deviceDefaults: defaults) }
+
+        let empty = launch()
+        precondition(empty.takeStartupDevice() == nil)
+        let desk = empty.saveManualDevice(host: "desk.invalid", port: 443, customName: "demo-pc")
+        precondition(empty.takeStartupDevice() == nil)
+        let single = launch()
+        precondition(single.takeStartupDevice()?.displayName == "demo-pc")
+        precondition(single.takeStartupDevice() == nil)
+
+        let lab = single.saveManualDevice(host: desk.host, port: 8443, customName: "lab")
+        single.connectedDevice = desk
+        single.setAutomaticConnection(to: lab)
+        precondition(single.connectedDevice?.id == desk.id)
+        precondition(!single.automaticallyConnects(to: desk) && single.automaticallyConnects(to: lab))
+        let next = launch()
+        precondition(next.takeStartupDevice()?.port == 8443)
+        next.disconnectFromDevice()
+        precondition(next.takeStartupDevice() == nil)
+        next.setAutomaticConnection(to: nil)
+        precondition(launch().takeStartupDevice() == nil)
+        next.forgetDevice(lab)
+        precondition(launch().takeStartupDevice() == nil)
+
+        // Migrate an existing installation with one saved KVM, including after a rename.
+        defaults.removeObject(forKey: "overlook.connectOnLaunch.v1")
+        let migrated = launch()
+        _ = migrated.renameDevice(desk, to: "studio-pc")
+        precondition(migrated.automaticallyConnects(to: desk))
+        precondition(launch().takeStartupDevice()?.displayName == "studio-pc")
+        // More than one pre-existing device requires a choice.
+        let other = migrated.saveManualDevice(host: "other.invalid", port: 443)
+        defaults.removeObject(forKey: "overlook.connectOnLaunch.v1")
+        let multiple = launch()
+        precondition(multiple.takeStartupDevice() == nil)
+        multiple.setAutomaticConnection(to: other)
+
+        // A manual connection can start from the menu bar before the first window appears.
+        let manual = launch()
+        precondition(manual.beginConnectionAttempt())
+        precondition(!manual.beginConnectionAttempt() && manual.takeStartupDevice() == nil)
+        manual.endConnectionAttempt()
+        precondition(manual.beginConnectionAttempt())
+        manual.endConnectionAttempt()
+        manual.forgetDevice(other)
+        precondition(!manual.automaticallyConnects(to: desk))
+        precondition(launch().takeStartupDevice() == nil)
+
+        var discovered = other
+        discovered.id = "discovered-again"
+        manual.availableDevices.append(discovered)
+        precondition(launch().takeStartupDevice() == nil)
+        manual.setAutomaticConnection(to: discovered)
+        let savedDiscovery = launch().takeStartupDevice()
+        precondition(savedDiscovery?.id.hasPrefix("saved-") == true && savedDiscovery?.host == discovered.host)
+        let busy = launch()
+        busy.connectedDevice = desk
+        precondition(busy.takeStartupDevice() == nil)
+        busy.disconnectFromDevice()
+        precondition(busy.takeStartupDevice() == nil)
     }
 }

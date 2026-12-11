@@ -1,5 +1,81 @@
 import SwiftUI
 
+struct ConnectionDevicePicker: NSViewRepresentable {
+    @Environment(\.isEnabled) private var isEnabled
+    let devices: [KVMDevice]
+    @Binding var selection: KVMDevice?
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.controlSize = .large
+        button.alignment = .left
+        button.cell?.lineBreakMode = .byTruncatingMiddle
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.setAccessibilityLabel("Device")
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        return button
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.picker = self
+        button.isEnabled = isEnabled
+        let matches = button.numberOfItems == devices.count && zip(button.itemArray, devices).allSatisfy { item, device in
+            item.representedObject as? String == device.id && item.title == device.displayName
+        }
+        if !matches {
+            let menu = NSMenu()
+            for device in devices {
+                let item = NSMenuItem(title: device.displayName, action: nil, keyEquivalent: "")
+                item.representedObject = device.id
+                item.toolTip = device.connectionString
+                menu.addItem(item)
+            }
+            button.menu = menu
+        }
+        if let index = devices.firstIndex(where: { $0.id == selection?.id }), button.indexOfSelectedItem != index {
+            button.selectItem(at: index)
+        }
+        button.toolTip = selection?.displayName
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor final class Coordinator: NSObject {
+        var picker: ConnectionDevicePicker
+        init(_ picker: ConnectionDevicePicker) { self.picker = picker }
+        @objc func choose(_ sender: NSPopUpButton) {
+            guard let id = sender.selectedItem?.representedObject as? String,
+                  let device = picker.devices.first(where: { $0.id == id }) else { return }
+            picker.selection = device
+        }
+    }
+}
+
+struct AutomaticConnectionToggle: View {
+    @EnvironmentObject private var manager: KVMDeviceManager
+    let device: KVMDevice
+
+    var body: some View {
+        Toggle("Connect automatically on launch", isOn: Binding(
+            get: { manager.automaticallyConnects(to: device) },
+            set: { enabled in
+                if enabled { manager.setAutomaticConnection(to: device) }
+                else if manager.automaticallyConnects(to: device) { manager.setAutomaticConnection(to: nil) }
+            }
+        ))
+        .toggleStyle(.switch).controlSize(.small)
+        .help("Only one device can connect when Overlook opens.")
+        .accessibilityHint("Connect to \(device.displayName) when Overlook opens.")
+    }
+}
+
 struct SheetHeading: View {
     let title: String
     let symbol: String
@@ -53,9 +129,10 @@ struct ManualConnectSheet: View {
     @Binding var hostPort: String
     @Binding var port: String
     @Binding var password: String
+    @State private var connectionName = ""
 
     let savingOnly: Bool
-    let onConnect: () -> Void
+    let onConnect: (String) -> Void
 
     @FocusState private var addressFocused: Bool
 
@@ -84,6 +161,11 @@ struct ManualConnectSheet: View {
             if !validPort {
                 Text("Enter a port between 1 and 65535.").foregroundStyle(.red)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Connection name (optional)").fontWeight(.medium)
+                TextField("e.g. Office PC", text: $connectionName)
+                    .accessibilityLabel("Connection name")
+            }
             if !savingOnly {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Password").fontWeight(.medium)
@@ -95,7 +177,7 @@ struct ManualConnectSheet: View {
                 Spacer()
                 Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
                 Button(savingOnly ? "Add Device" : "Connect") {
-                    onConnect()
+                    onConnect(connectionName)
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)

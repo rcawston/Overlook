@@ -2,49 +2,53 @@ import SwiftUI
 import AppKit
 
 enum SettingsPage: String, CaseIterable, Identifiable {
+    case connections = "Connections"
     case keyboard = "Keyboard"
     case shortcuts = "Shortcuts"
     case mouse = "Mouse"
     case video = "Video"
     case audio = "Audio"
     case appearance = "Appearance"
-    case device = "Device"
+    case hardware = "KVM Hardware"
 
     var id: Self { self }
 
     var symbol: String {
         switch self {
+        case .connections: "display.2"
         case .keyboard: "keyboard"
         case .shortcuts: "command"
         case .mouse: "computermouse.fill"
         case .video: "video.fill"
         case .audio: "speaker.wave.2.fill"
         case .appearance: "circle.lefthalf.filled"
-        case .device: "externaldrive.fill"
+        case .hardware: "cpu"
         }
     }
 
     var color: Color {
         switch self {
+        case .connections: .teal
         case .keyboard: .blue
         case .shortcuts: .indigo
         case .mouse: .orange
         case .video: .green
         case .audio: .pink
         case .appearance: .purple
-        case .device: .gray
+        case .hardware: .gray
         }
     }
 
     private var keywords: String {
         switch self {
+        case .connections: "device devices network saved add scan rename name address host port password forget startup automatically launch connect disconnect"
         case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input frame border outline color colour opacity transparency"
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
         case .mouse: "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
         case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay"
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
-        case .device: "fingerbot strength reset restart hid stream troubleshooting maintenance errors history"
+        case .hardware: "device fingerbot strength reset restart hid troubleshooting maintenance errors history"
         }
     }
 
@@ -63,7 +67,9 @@ struct WebUISettingsPanel: View {
     @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
 
     @Binding var isPresented: Bool
+    @Binding var page: SettingsPage
     let audioDevice: KVMDevice?
+    let onOpenConnections: () -> Void
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
@@ -87,7 +93,6 @@ struct WebUISettingsPanel: View {
     @State private var errorHistory: [ErrorEntry] = []
     @State private var showingErrorHistory: Bool = false
 
-    @State private var page: SettingsPage = .keyboard
     @State private var search = ""
     @State private var profileEditor: DisplayProfileEditor?
     @State private var confirmReset = false
@@ -193,13 +198,18 @@ struct WebUISettingsPanel: View {
                         .padding(.bottom, 4)
                         Form {
                             switch currentPage {
+                            case .connections:
+                                Section {
+                                    Text("Add or rename a KVM, manage saved passwords, or choose which connection opens on launch.")
+                                    Button("Open Connections", action: onOpenConnections)
+                                }
                             case .keyboard: keyboardPage
                             case .shortcuts: shortcutsPage
                             case .mouse: remoteControls { mousePage }
                             case .video: remoteControls { videoPage }
                             case .audio: audioPage
                             case .appearance: appearancePage
-                            case .device: devicePage
+                            case .hardware: hardwarePage
                             }
                         }
                         .formStyle(.grouped)
@@ -219,7 +229,7 @@ struct WebUISettingsPanel: View {
             HStack(spacing: 8) {
                 Image(systemName: connected ? "checkmark.circle.fill" : "circle.dotted")
                     .foregroundStyle(connected ? Color.green : Color.secondary)
-                Text(connected ? kvmDeviceManager.connectedDevice?.name ?? "Connected" : "No device connected")
+                Text(connected ? kvmDeviceManager.connectedDevice?.displayName ?? "Connected" : "No device connected")
                     .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Button("Done") { isPresented = false }
@@ -270,7 +280,11 @@ struct WebUISettingsPanel: View {
                 VStack(spacing: 4) {
                     ForEach(matchingPages) { item in
                         Button {
-                            page = item
+                            if item == .connections {
+                                onOpenConnections()
+                            } else {
+                                page = item
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: item.symbol)
@@ -281,6 +295,10 @@ struct WebUISettingsPanel: View {
                                 Text(item.rawValue)
                                     .fontWeight(item == currentPage ? .semibold : .regular)
                                 Spacer()
+                                if item == .connections {
+                                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
                             }
                             .padding(8)
                             .background(item == currentPage ? Color.accentColor.opacity(0.18) : Color.clear,
@@ -309,6 +327,8 @@ struct WebUISettingsPanel: View {
                     .foregroundStyle(.secondary)
                 if connected {
                     Button("Try Again") { Task { await load() } }
+                } else {
+                    Button("Open Connections", action: onOpenConnections)
                 }
             }
         }
@@ -378,10 +398,9 @@ struct WebUISettingsPanel: View {
     @ViewBuilder private var shortcutsPage: some View {
         if inputManager.usesExclusiveKeyboard {
             Section("During exclusive capture") {
-                shortcut("Return to this Mac", inputManager.releaseKey.label)
-                shortcut("Type plain text from this Mac", "⇧⌘V")
-                shortcut("Copy on the remote computer", "⌘C")
-                shortcut("Paste on the remote computer", "⌘V")
+                shortcut("Return to this Mac", inputManager.releaseKey.keyNames)
+                shortcut("Send Command-C and Command-V to the remote", "⌘C and ⌘V")
+                shortcut("Paste text from this Mac", "⇧⌘V")
             }
             Section {
                 Text("Other shortcuts, including ⌘Space, go to the remote computer. To customize standard shortcuts, turn off exclusive capture in Keyboard.")
@@ -583,7 +602,7 @@ struct WebUISettingsPanel: View {
         }
         Section {
             if let audioDevice {
-                Text("Sound, volume and microphone sharing are remembered for \(audioDevice.name).")
+                Text("Sound, volume and microphone sharing are remembered for \(audioDevice.displayName).")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("These choices apply to the next KVM you connect to during this session.")
@@ -636,15 +655,15 @@ struct WebUISettingsPanel: View {
         }
     }
 
-    @ViewBuilder private var devicePage: some View {
+    @ViewBuilder private var hardwarePage: some View {
         if let device = kvmDeviceManager.connectedDevice {
-            Section("Connected device") {
-                LabeledContent("Name", value: device.name)
+            Section("Connected KVM") {
+                LabeledContent("Name", value: device.displayName).textSelection(.enabled)
                 LabeledContent("Address", value: device.connectionString).textSelection(.enabled)
             }
         }
         remoteControls {
-            Section("Hardware") {
+            Section("Accessories") {
                 integerSetting("Fingerbot strength", \.fingerbotStrength, 0, 0...100)
             }
             Section("Troubleshooting") {
