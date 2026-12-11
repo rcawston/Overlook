@@ -59,6 +59,13 @@ struct VideoSurfaceView: View {
                         },
                         onMouseButton: { button, isDown, pointInView in
                             guard !isOCRModeEnabled, !isViewOnly else { return }
+                            if inputManager.usesExclusiveKeyboard && !inputManager.hasExclusiveControl {
+                                if button == .left, isDown, !isReconnecting,
+                                   let window = NSApp.currentEvent?.window {
+                                    inputManager.grabVideoInput(in: window)
+                                }
+                                return
+                            }
                             inputManager.handleVideoMouseButton(
                                 button: button,
                                 isDown: isDown,
@@ -141,6 +148,12 @@ struct VideoSurfaceView: View {
                         )
                 }
 
+                if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
+                   webRTCManager.isConnected, !webRTCManager.isStreamStalled,
+                   !inputManager.isGLKVMWebSocketLost, !isReconnecting {
+                    keyboardCaptureIndicator
+                }
+
                 let isConnecting = webRTCManager.isConnecting || isReconnecting
                 if isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
                     VStack(spacing: 10) {
@@ -185,9 +198,44 @@ struct VideoSurfaceView: View {
         .onAppear {
             setOCRMode(isOCRModeEnabled)
         }
+        .onChange(of: isReconnecting) { _, reconnecting in
+            if reconnecting { inputManager.releaseExclusiveControl() }
+        }
         .onDisappear {
+            inputManager.releaseExclusiveControl()
             ocrRegionsTask?.cancel()
             ocrRegionsTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private var keyboardCaptureIndicator: some View {
+        if inputManager.hasExclusiveControl {
+            Rectangle()
+                .strokeBorder(Color.green, lineWidth: 3)
+                .allowsHitTesting(false)
+            Button {
+                inputManager.releaseExclusiveControl()
+            } label: {
+                Label("Release  \(inputManager.releaseKey.label)", systemImage: "keyboard.chevron.compact.down")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Return the keyboard and mouse to this Mac")
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        } else {
+            Label("Click video to control", systemImage: "keyboard")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .allowsHitTesting(false)
         }
     }
 

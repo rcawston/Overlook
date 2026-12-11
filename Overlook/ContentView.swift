@@ -324,6 +324,14 @@ struct ContentView: View {
         .onChange(of: showingConnections) { _, _ in
             updateInputCaptureForUIOverlays()
         }
+        .onChange(of: inputManager.usesExclusiveKeyboard) { _, exclusive in
+            if !exclusive && isConnected && !isViewOnly {
+                isInputCapturePausedForUI = true
+                pausedCaptureKeyboardWasEnabled = true
+                pausedCaptureMouseWasEnabled = true
+            }
+            updateInputCaptureForUIOverlays()
+        }
         .onChange(of: inputManager.pasteErrorMessage) { _, _ in
             updateInputCaptureForUIOverlays()
         }
@@ -412,6 +420,22 @@ struct ContentView: View {
                     pendingPassword = ""
                 }
             )
+        }
+        .alert(
+            "Keyboard capture unavailable",
+            isPresented: Binding(
+                get: { inputManager.keyboardCaptureError != nil },
+                set: { if !$0 { inputManager.keyboardCaptureError = nil } }
+            )
+        ) {
+            Button("Open Accessibility Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(inputManager.keyboardCaptureError ?? "")
         }
         .alert(
             "Paste Failed",
@@ -734,6 +758,13 @@ struct ContentView: View {
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
         let overlayOpen = showingSettings || showingConnections || inputManager.pasteErrorMessage != nil
+        if inputManager.usesExclusiveKeyboard {
+            if overlayOpen { inputManager.releaseExclusiveControl() }
+            isInputCapturePausedForUI = false
+            pausedCaptureKeyboardWasEnabled = nil
+            pausedCaptureMouseWasEnabled = nil
+            return
+        }
 
         if overlayOpen {
             if isInputCapturePausedForUI == false {

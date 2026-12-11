@@ -18,6 +18,20 @@ class InputManager: ObservableObject {
     private var glkvmWebSocketWatchTask: Task<Void, Never>?
     private var keyEventMonitor: Any?
     private var mouseEventMonitor: Any?
+    @Published private var exclusiveKeyboard: ExclusiveKeyboard?
+    @Published var keyboardCaptureError: String?
+    @Published var usesExclusiveKeyboard = UserDefaults.standard.object(forKey: "overlook.exclusiveKeyboard") as? Bool ?? true {
+        didSet {
+            stopFullInputCapture()
+            UserDefaults.standard.set(usesExclusiveKeyboard, forKey: "overlook.exclusiveKeyboard")
+        }
+    }
+    @Published var releaseKey = KeyboardRelease(rawValue: UserDefaults.standard.string(forKey: "overlook.releaseKey") ?? "") ?? .controlShiftEscape {
+        didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: "overlook.releaseKey") }
+    }
+
+    var hasExclusiveControl: Bool { exclusiveKeyboard != nil }
+
     private var isCapturing = false
     private var mouseModeRefreshTask: Task<Void, Never>?
 
@@ -45,6 +59,7 @@ class InputManager: ObservableObject {
     // been sent to the remote and whose release has not. Used to release them when input
     // can no longer reach us, e.g. on focus loss, capture stop or disconnect.
     private var heldKeyCodes: [UInt16] = []
+    private var lastHIDTransition: Task<Void, Never>?
     private var heldMouseButtons: [MouseButton: CGPoint] = [:]
     private var heldInputReleaseCancellables: Set<AnyCancellable> = []
     private var webRTCConnectionCancellable: AnyCancellable?
@@ -80,13 +95,21 @@ class InputManager: ObservableObject {
         // Key and button releases that happen while another window or app is focused never
         // reach Overlook, so release everything still held on the remote when focus leaves.
         NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
-            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
-            .receive(on: DispatchQueue.main)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification))
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification))
+            .merge(with: NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification))
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
                     _ = self?.releaseHeldInput()
                 }
             }
+            .store(in: &heldInputReleaseCancellables)
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.willSleepNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.releaseExclusiveControl() }
             .store(in: &heldInputReleaseCancellables)
     }
 
@@ -94,9 +117,10 @@ class InputManager: ObservableObject {
         self.webRTCManager = webRTCManager
         // A lost or restarted stream may swallow releases (the video view is torn down).
         webRTCConnectionCancellable = webRTCManager.$isConnected
+            .combineLatest(webRTCManager.$isStreamStalled)
+            .map { connected, stalled in connected && !stalled }
             .removeDuplicates()
             .filter { !$0 }
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
                     _ = self?.releaseHeldInput()
@@ -208,42 +232,26 @@ class InputManager: ObservableObject {
 
         let sendIntervalNs = Self.mouseMoveSendIntervalNs
 
-        mouseMoveSenderTask = Task.detached(priority: .userInitiated) { [weak self] in
+        // Dequeue and go idle in one main-actor turn. A new move can then always
+        // see whether it needs to start a sender. The socket runs on its own actor.
+        mouseMoveSenderTask = Task(priority: .userInitiated) { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
 
-                let snapshot: (
-                    absoluteMove: PendingAbsoluteMouseMove?,
-                    relativeMove: PendingRelativeMouseMove?,
-                    isAbsoluteMouseMode: Bool,
-                    mode: TransportMode,
-                    ws: GLKVMClient.WebSocketClient?
-                ) = await MainActor.run {
-                    let absoluteMove = self.pendingAbsoluteMouseMove
-                    let relativeMove = self.pendingRelativeMouseMove
-                    self.pendingAbsoluteMouseMove = nil
-                    self.pendingRelativeMouseMove = nil
-                    return (
-                        absoluteMove,
-                        relativeMove,
-                        self.isGLKVMAbsoluteMouseMode,
-                        self.transportMode,
-                        self.glkvmWebSocketClient
-                    )
-                }
-
-                let hasMove = snapshot.isAbsoluteMouseMode ? snapshot.absoluteMove != nil : snapshot.relativeMove != nil
-                guard hasMove else {
-                    await MainActor.run {
-                        self.mouseMoveSenderTask = nil
-                    }
+                let absoluteMove = self.pendingAbsoluteMouseMove
+                let relativeMove = self.pendingRelativeMouseMove
+                self.pendingAbsoluteMouseMove = nil
+                self.pendingRelativeMouseMove = nil
+                let isAbsolute = self.isGLKVMAbsoluteMouseMode
+                guard isAbsolute ? absoluteMove != nil : relativeMove != nil else {
+                    self.mouseMoveSenderTask = nil
                     return
                 }
 
-                if snapshot.mode == .glkvmWebSocket, let ws = snapshot.ws {
-                    if snapshot.isAbsoluteMouseMode, let move = snapshot.absoluteMove {
+                if self.transportMode == .glkvmWebSocket, let ws = self.glkvmWebSocketClient {
+                    if isAbsolute, let move = absoluteMove {
                         try? await ws.sendHidMouseMove(toX: move.toX, toY: move.toY)
-                    } else if let move = snapshot.relativeMove {
+                    } else if let move = relativeMove {
                         await Self.sendRelativeMouseMove(move, through: ws)
                     }
                 }
@@ -292,6 +300,7 @@ class InputManager: ObservableObject {
     func disconnectGLKVMWebSocket() {
         stopMouseMoveSender()
         let release = releaseHeldInput()
+        lastHIDTransition = nil
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
         glkvmWebSocketWatchTask?.cancel()
@@ -308,6 +317,17 @@ class InputManager: ObservableObject {
     /// The returned task finishes once the releases were handed to the HID WebSocket.
     @discardableResult
     func releaseHeldInput() -> Task<Void, Never>? {
+        if let keyboard = exclusiveKeyboard {
+            keyboard.stop()
+            exclusiveKeyboard = nil
+            if let monitor = keyEventMonitor { NSEvent.removeMonitor(monitor) }
+            keyEventMonitor = nil
+            isKeyboardCaptureEnabled = false
+            isMouseCaptureEnabled = false
+            isCapturing = false
+            stopMouseMoveSender()
+            clearPendingCommandKey()
+        }
         let keyCodes = Array(heldKeyCodes.reversed())
         let buttons = heldMouseButtons
         heldKeyCodes.removeAll()
@@ -319,12 +339,12 @@ class InputManager: ObservableObject {
         activeCommandKeyCode = nil
         commandKeySentToRemote = false
 
-        guard !keyCodes.isEmpty || !buttons.isEmpty else { return nil }
+        guard !keyCodes.isEmpty || !buttons.isEmpty else { return lastHIDTransition }
 
         if let ws = glkvmWebSocketClient {
             let buttonNames = buttons.keys.compactMap { glkvmMouseButtonName($0) }
             let keyNames = keyCodes.compactMap { glkvmKeyForMacKeyCode($0) }
-            return Task {
+            return enqueueHIDTransition {
                 for button in buttonNames {
                     try? await ws.sendHidMouseButton(button: button, state: false)
                 }
@@ -376,8 +396,82 @@ class InputManager: ObservableObject {
         }
     }
 
+    private var canControlVideo: Bool {
+        guard let video = webRTCManager else { return false }
+        return ExclusiveKeyboard.canControl(
+            connected: video.isConnected, connecting: video.isConnecting,
+            stalled: video.isStreamStalled, viewOnly: isViewOnly,
+            inputReady: !isGLKVMWebSocketLost && (transportMode == .webRTC || glkvmWebSocketClient != nil)
+        )
+    }
+
+    /// The first click belongs to Overlook. Nothing reaches the guest until capture succeeds.
+    func grabVideoInput(in window: NSWindow) {
+        guard usesExclusiveKeyboard, !hasExclusiveControl, canControlVideo else { return }
+        let keyboard = ExclusiveKeyboard(window: window, receive: { [weak self] event in
+            self?.handleExclusiveKey(event)
+        }, release: { [weak self] in
+            self?.releaseExclusiveControl()
+        })
+        guard keyboard.hasFocus else { return }
+        guard keyboard.start() else {
+            keyboardCaptureError = "Allow Overlook in System Settings → Privacy & Security → Accessibility, then click the video again. You can also turn off exclusive capture in Keyboard settings."
+            return
+        }
+        exclusiveKeyboard = keyboard
+        startFullInputCapture()
+    }
+
+    func releaseExclusiveControl() {
+        if hasExclusiveControl { releaseHeldInput() }
+    }
+
+    /// Only the release chord and explicit local-text paste stay local while grabbed.
+    private func handleExclusiveKey(_ event: NSEvent) {
+        guard let keyboard = exclusiveKeyboard else { return }
+        guard canControlVideo else {
+            releaseExclusiveControl()
+            return
+        }
+        let code = event.keyCode
+        switch keyboard.pasteShortcut.action(type: event.type, keyCode: code, flags: event.modifierFlags,
+                                             isRepeat: event.type == .keyDown && event.isARepeat,
+                                             held: heldKeyCodes) {
+        case .paste(let modifiers):
+            for modifier in modifiers {
+                sendKeyEvent(KeyEvent(keyCode: modifier, isKeyDown: false, modifiers: [], timestamp: event.timestamp))
+            }
+            pasteClipboardToRemote()
+            return
+        case .consume:
+            return
+        case .forward:
+            break
+        }
+        switch releaseKey.action(type: event.type, keyCode: code, flags: event.modifierFlags,
+                                 wasHeld: heldKeyCodes.contains(code)) {
+        case .release:
+            releaseExclusiveControl()
+        case .send(let pressed):
+            if event.type == .keyDown {
+                resumePasteModifiers(flags: event.modifierFlags, timestamp: event.timestamp)
+            }
+            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: pressed,
+                                  modifiers: event.modifierFlags, timestamp: event.timestamp))
+        case .ignore:
+            break
+        }
+    }
+
+    private func resumePasteModifiers(flags: NSEvent.ModifierFlags, timestamp: TimeInterval) {
+        guard let keyboard = exclusiveKeyboard else { return }
+        for code in keyboard.pasteShortcut.resumeModifiers(flags: flags) {
+            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: true, modifiers: flags, timestamp: timestamp))
+        }
+    }
+
     func startKeyboardCapture() {
-        guard !isViewOnly else { return }
+        guard !isViewOnly, !usesExclusiveKeyboard || hasExclusiveControl else { return }
         guard keyEventMonitor == nil else {
             isCapturing = true
             isKeyboardCaptureEnabled = true
@@ -389,6 +483,14 @@ class InputManager: ObservableObject {
         
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
+            if let keyboard = self.exclusiveKeyboard {
+                guard keyboard.hasFocus, self.canControlVideo else {
+                    self.releaseExclusiveControl()
+                    return event
+                }
+                self.handleExclusiveKey(event)
+                return nil
+            }
             // Decide before handling: a local shortcut such as ⌘⇧M stops capture while it
             // handles its own event, which must still be consumed and not reach the menu.
             let wasCapturing = self.isKeyboardCaptureEnabled
@@ -412,7 +514,7 @@ class InputManager: ObservableObject {
     }
     
     func startMouseCapture() {
-        guard !isViewOnly else { return }
+        guard !isViewOnly, !usesExclusiveKeyboard || hasExclusiveControl else { return }
         isCapturing = true
         isMouseCaptureEnabled = true
     }
@@ -507,7 +609,7 @@ class InputManager: ObservableObject {
                     trackKey(pending, isDown: true)
                     trackKey(keyCode, isDown: true)
 
-                    Task {
+                    enqueueHIDTransition {
                         try? await ws.sendHidKey(key: metaKey, state: true)
                         try? await ws.sendHidKey(key: keyName, state: true)
                     }
@@ -641,7 +743,7 @@ class InputManager: ObservableObject {
             }
             let releases = heldModifiers.compactMap { glkvmKeyForMacKeyCode($0) }
             let actionKeys = action.remoteKeys
-            Task {
+            enqueueHIDTransition {
                 for key in releases {
                     try? await ws.sendHidKey(key: key, state: false)
                 }
@@ -691,13 +793,26 @@ class InputManager: ObservableObject {
         // Ignore further pastes while one is still being typed, so text is never sent twice.
         guard !isPasteInProgress, pasteErrorMessage == nil else { return }
         guard let client = glkvmClient else { return }
-        guard let text = NSPasteboard.general.string(forType: .string) else { return }
-        let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
+        let capture = exclusiveKeyboard
+        let releases = lastHIDTransition
         let configuredKeymap = pasteKeymap
         isPasteInProgress = true
         Task { [weak self] in
+            guard let self else { return }
+            defer { self.isPasteInProgress = false }
+            @MainActor func stillActive() -> Bool {
+                guard self.glkvmClient === client, self.isKeyboardCaptureEnabled, !self.isViewOnly,
+                      self.exclusiveKeyboard === capture else { return false }
+                guard let capture else { return true }
+                return capture.hasFocus && self.canControlVideo
+            }
+            // Leave the event tap promptly. Read plain text only for this explicit
+            // action, and let the remote modifier releases precede the HTTP print.
+            guard stillActive(), let text = NSPasteboard.general.string(forType: .string) else { return }
+            let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            await releases?.value
+            guard stillActive() else { return }
             do {
                 let keymap: String?
                 if let configuredKeymap {
@@ -708,15 +823,15 @@ class InputManager: ObservableObject {
                 // Sequential, one request per chunk; the first failure stops the paste.
                 // limit 0 disables kvmd's default 1024 character cut-off.
                 for chunk in Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength) {
+                    guard stillActive() else { return }
                     try await client.hidPrint(text: chunk, keymap: keymap, limit: 0)
                 }
             } catch {
                 // Deliberately not retried, and no later chunk is sent:
                 // part of the text may already have been typed remotely.
-                print("Paste to remote failed: \(error)")
-                self?.pasteErrorMessage = "The clipboard text could not be sent to the remote computer. Some of it may already have been typed, so it was not retried. Check the connection and the remote keyboard layout in Settings."
+                guard stillActive() else { return }
+                self.pasteErrorMessage = "The clipboard text could not be sent to the remote computer. Some of it may already have been typed, so it was not retried. Check the connection and the remote keyboard layout in Settings."
             }
-            self?.isPasteInProgress = false
         }
     }
 
@@ -825,6 +940,19 @@ class InputManager: ObservableObject {
         }
     }
     
+    /// An async send can suspend. Keep key presses, clicks and their final releases
+    /// in order, even when focus is lost between a press and its completion.
+    @discardableResult
+    private func enqueueHIDTransition(_ send: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = lastHIDTransition
+        let next = Task {
+            await previous?.value
+            await send()
+        }
+        lastHIDTransition = next
+        return next
+    }
+
     private func sendKeyEvent(_ event: KeyEvent, tracked: Bool = true) {
         if tracked, !trackKey(event.keyCode, isDown: event.isKeyDown) {
             return
@@ -833,7 +961,7 @@ class InputManager: ObservableObject {
         if transportMode == .glkvmWebSocket,
            let key = glkvmKeyForMacKeyCode(event.keyCode),
            let ws = glkvmWebSocketClient {
-            Task {
+            enqueueHIDTransition {
                 try? await ws.sendHidKey(key: key, state: event.isKeyDown)
             }
             return
@@ -853,6 +981,9 @@ class InputManager: ObservableObject {
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent, tracked: Bool = true) {
+        if tracked, event.isDown, hasExclusiveControl {
+            resumePasteModifiers(flags: NSEvent.modifierFlags, timestamp: event.timestamp)
+        }
         if tracked {
             if event.isDown {
                 heldMouseButtons[event.button] = event.position
@@ -866,7 +997,7 @@ class InputManager: ObservableObject {
            let ws = glkvmWebSocketClient {
             let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(event.position)
             let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
-            Task {
+            enqueueHIDTransition {
                 if let absolutePoint {
                     try? await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
                 }
@@ -1091,6 +1222,7 @@ class InputManager: ObservableObject {
             self.glkvmWebSocketClient = nil
             // Nothing can be released through a closed socket; this only clears the tracking.
             self.releaseHeldInput()
+            self.lastHIDTransition = nil
             self.isGLKVMWebSocketLost = true
         }
     }
@@ -1358,34 +1490,6 @@ extension InputManager {
     func stopFullInputCapture() {
         stopKeyboardCapture()
         stopMouseCapture()
-    }
-}
-
-// MARK: - Accessibility Permissions Helper
-extension InputManager {
-    func checkAccessibilityPermissions() -> Bool {
-        return AXIsProcessTrusted()
-    }
-    
-    func requestAccessibilityPermissions() {
-        let options = [kAXTrustedCheckOptionPrompt.takeRetainedValue() as String: true]
-        AXIsProcessTrustedWithOptions(options as CFDictionary)
-    }
-    
-    func showAccessibilityPermissionDialog() {
-        let alert = NSAlert()
-        alert.messageText = "Accessibility Permissions Required"
-        alert.informativeText = "Overlook needs accessibility permissions to capture keyboard and mouse input for remote control. Please grant permissions in System Preferences > Security & Privacy > Privacy > Accessibility."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Open System Preferences")
-        alert.addButton(withTitle: "Cancel")
-        
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            // Open System Preferences to Accessibility section
-            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-            NSWorkspace.shared.open(url)
-        }
     }
 }
 

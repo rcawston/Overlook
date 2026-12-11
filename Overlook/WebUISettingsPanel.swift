@@ -560,6 +560,18 @@ struct WebUISettingsPanel: View {
 
                     DisclosureGroup("Keyboard settings", isExpanded: $isKeyboardExpanded) {
                         VStack(alignment: .leading, spacing: 10) {
+                            Toggle("Exclusive keyboard capture", isOn: $inputManager.usesExclusiveKeyboard)
+                            if inputManager.usesExclusiveKeyboard {
+                                Picker("Release input", selection: $inputManager.releaseKey) {
+                                    ForEach(KeyboardRelease.allCases) { key in
+                                        Text(key.label).tag(key)
+                                    }
+                                }
+                                Text("Click the video to control the remote computer. ⌘C and ⌘V use its clipboard. Press ⌘⇧V to type plain text from this Mac’s clipboard. Use the release shortcut or the Release button to return to this Mac. Requires Accessibility access.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Picker("Keymap", selection: bindingString(
                                 get: { $0.keymap },
                                 set: { $0.keymap = $1 },
@@ -581,7 +593,7 @@ struct WebUISettingsPanel: View {
                                     }
                                 }
 
-                                Text("Layout used to type clipboard text with ⌘V. Saved for this device.")
+                                Text("Match this to the remote computer’s keyboard layout when pasting text from this Mac. Saved for this device.")
                                     .foregroundColor(.secondary)
                                     .font(.caption)
                             }
@@ -608,11 +620,18 @@ struct WebUISettingsPanel: View {
 
                     DisclosureGroup("Remote keyboard actions", isExpanded: $isRemoteKeyboardActionsExpanded) {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(RemoteKeyboardAction.allCases) { action in
-                                RemoteKeyboardShortcutRow(action: action, isActive: isPresented)
+                            if inputManager.usesExclusiveKeyboard {
+                                LabeledContent("Paste from this Mac", value: "⌘⇧V")
+                                LabeledContent("Paste on the remote Mac", value: "⌘V")
+                            } else {
+                                ForEach(RemoteKeyboardAction.allCases) { action in
+                                    RemoteKeyboardShortcutRow(action: action, isActive: isPresented)
+                                }
                             }
 
-                            Text("Applies to all devices while keyboard capture is active. Click a shortcut to record a new one; Escape cancels. Insert and Ctrl+Alt+Delete are disabled until you record a shortcut.")
+                            Text(inputManager.usesExclusiveKeyboard
+                                 ? "⌘⇧V types plain text while the green border is visible. Turn off exclusive keyboard capture to customize standard shortcuts."
+                                 : "Applies to all devices during standard control. Click a shortcut to record a new one. Escape cancels.")
                                 .foregroundColor(.secondary)
                                 .font(.caption)
                                 .fixedSize(horizontal: false, vertical: true)

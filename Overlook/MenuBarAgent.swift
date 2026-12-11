@@ -8,6 +8,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private var menu: NSMenu?
     private var popover: NSPopover?
     private var monitoringWindow: NSWindow?
+    private var shortcutMonitor: Any?
 
     private let kvmDeviceManager: KVMDeviceManager
     private let webRTCManager: WebRTCManager
@@ -36,7 +37,13 @@ class MenuBarAgent: NSObject, ObservableObject {
     func setup() {
         createStatusItem()
         createMenu()
-        setupKeyboardShortcuts()
+        // Exclusive mode only observes shortcuts during a deliberate, focused grab.
+        inputManager.$usesExclusiveKeyboard
+            .removeDuplicates()
+            .sink { [weak self] exclusive in
+                self?.setGlobalShortcutsEnabled(!exclusive)
+            }
+            .store(in: &cancellables)
 
         inputManager.setup(with: webRTCManager)
         bindManagers()
@@ -46,7 +53,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         availableDevices = kvmDeviceManager.availableDevices
         currentDevice = kvmDeviceManager.connectedDevice
         isConnected = (kvmDeviceManager.connectedDevice != nil)
-        updateStatusIcon()
+        updateStatusLabel()
         updateDeviceMenu()
 
         kvmDeviceManager.$availableDevices
@@ -71,7 +78,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                 self.currentDevice = device
                 self.isConnected = (device != nil)
                 self.inputManager.setPasteKeymap(device?.pasteKeymap)
-                self.updateStatusIcon()
+                self.updateStatusLabel()
                 self.updateStatusMenuItem()
                 self.updateDeviceMenu()
             }
@@ -82,13 +89,16 @@ class MenuBarAgent: NSObject, ObservableObject {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         
         if let button = statusItem?.button {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook")
+            // Let the menu bar choose the foreground for its own background and highlight.
+            let icon = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook")
+            icon?.isTemplate = true
+            button.image = icon
             button.action = #selector(statusItemClicked)
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         
-        updateStatusIcon()
+        updateStatusLabel()
     }
     
     private func createMenu() {
@@ -590,21 +600,21 @@ class MenuBarAgent: NSObject, ObservableObject {
         NSApplication.shared.terminate(nil)
     }
     
-    private func updateStatusIcon() {
+    private func updateStatusLabel() {
         guard let button = statusItem?.button else { return }
         
-        if isConnected {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Connected")
-            button.contentTintColor = .systemGreen
-        } else {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Disconnected")
-            button.contentTintColor = .labelColor
-        }
+        let label = isConnected ? "Overlook — Connected" : "Overlook — Disconnected"
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
     }
     
-    private func setupKeyboardShortcuts() {
-        // Global keyboard shortcuts for quick actions
-        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+    private func setGlobalShortcutsEnabled(_ enabled: Bool) {
+        if let shortcutMonitor {
+            NSEvent.removeMonitor(shortcutMonitor)
+            self.shortcutMonitor = nil
+        }
+        guard enabled else { return }
+        shortcutMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.handleGlobalKeyEvent(event)
         }
     }
@@ -629,7 +639,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         currentDevice = device
         
         Task { @MainActor in
-            updateStatusIcon()
+            updateStatusLabel()
             
             if let statusItem = menu?.items.first(where: { $0.tag == 100 }) {
                 if connected, let device = device {
@@ -652,6 +662,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     func cleanup() {
+        setGlobalShortcutsEnabled(false)
+        inputManager.releaseExclusiveControl()
         statusItem = nil
         menu = nil
         popover = nil

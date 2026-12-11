@@ -47,7 +47,8 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published var videoView: RTCMTLNSVideoView?
     @Published var isConnected = false
     @Published var latency: Int = 0
-    @Published var currentFrame: CVPixelBuffer?
+    // OCR reads this on demand. Publishing every sample redraws unrelated SwiftUI views.
+    private(set) var currentFrame: CVPixelBuffer?
     @Published var videoSize: CGSize?
     @Published var inboundVideoKbps: Int?
     @Published var inboundFps: Double?
@@ -813,10 +814,9 @@ class WebRTCManager: NSObject, ObservableObject {
                 let lastFrame = self.getLastVideoFrameTime()
                 let age = lastFrame.map { now - $0 }
 
-                if let age {
-                    self.lastVideoFrameAgeSeconds = max(0, Int(age.rounded()))
-                } else {
-                    self.lastVideoFrameAgeSeconds = nil
+                let ageSeconds = age.map { max(0, Int($0.rounded())) }
+                if self.lastVideoFrameAgeSeconds != ageSeconds {
+                    self.lastVideoFrameAgeSeconds = ageSeconds
                 }
 
                 if let age, age > self.streamStallThresholdSeconds {
@@ -1221,7 +1221,7 @@ class WebRTCManager: NSObject, ObservableObject {
         connectedIceTime = nil
         latency = 0
         videoSize = nil
-        isFrameCaptureEnabled = false
+        setFrameCaptureEnabled(false)
         inboundVideoKbps = nil
         inboundFps = nil
         inboundVideoPlayoutDelayMs = nil
@@ -1449,9 +1449,10 @@ extension WebRTCManager: @preconcurrency RTCVideoRenderer {
         if now - lastFpsPublishTime >= 0.5 {
             let dt = now - fpsWindowStartTime
             if dt > 0 {
-                let fps = Double(fpsFrameCount) / dt
+                // Both the title and the statistics panel display whole frames per second.
+                let fps = (Double(fpsFrameCount) / dt).rounded()
                 Task { @MainActor in
-                    inboundFps = fps
+                    if inboundFps != fps { inboundFps = fps }
                 }
             }
             fpsWindowStartTime = now
@@ -1470,6 +1471,7 @@ extension WebRTCManager: @preconcurrency RTCVideoRenderer {
         if let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
             let pb = cvBuffer.pixelBuffer
             Task { @MainActor in
+                guard isFrameCaptureEnabled else { return }
                 currentFrame = pb
             }
         }
