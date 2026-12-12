@@ -6,16 +6,28 @@ struct ContentView: View {
     @EnvironmentObject var webRTCManager: WebRTCManager
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var ocrManager: OCRManager
+    @EnvironmentObject var sessionRecovery: SessionRecovery
     @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
     
-    @State private var selectedDevice: KVMDevice?
+    @State private var deviceChoice: KVMDevice?
+    private var selectedDevice: KVMDevice? {
+        KVMDevice.selection(in: kvmDeviceManager.availableDevices, preferring: deviceChoice)
+    }
+
     @State private var isConnected = false
+    private var isConnecting: Bool { kvmDeviceManager.isStartingConnection }
     @State private var isOCRModeEnabled = false
     @State private var isCleanView = false
     @State private var isShowingOCRResult = false
     @State private var showingSettings = false
+    @State private var settingsPage: SettingsPage = .keyboard
+    @State private var showingAudio = false
+    @State private var powerControls: ATXPower?
+    @State private var mediaLibrary: MediaLibrary?
     @State private var selectedText = ""
 
+    @State private var savingDeviceOnly = false
+    @State private var savedDeviceAddress: String?
     @State private var showingManualConnect = false
     @State private var manualHostPort = ""
     @State private var manualPort = "443"
@@ -30,7 +42,6 @@ struct ContentView: View {
     @State private var connectionErrorMessage: String?
     @State private var pendingCertificateChange: PendingCertificateChange?
 
-    @State private var suppressDeviceAutoConnect = false
     @State private var isReconnecting = false
 
     @State private var showingConnections = false
@@ -43,6 +54,7 @@ struct ContentView: View {
     @State private var windowRef: NSWindow?
 
     @State private var isFullscreen: Bool = false
+    @State private var toolbarLayout: ContentControlBar.Layout = .minimal
     @State private var showFullscreenControls: Bool = false
     @State private var fullscreenHoverTask: Task<Void, Never>?
 
@@ -62,57 +74,8 @@ struct ContentView: View {
     }
 
     private var windowTitle: String {
-        let device = kvmDeviceManager.connectedDevice
-
-        if isCleanView {
-            // The title is hidden in clean view, but meeting apps list windows by title.
-            // Keep it stable and descriptive instead of showing live stats.
-            if let device {
-                return "Overlook – \(device.name)"
-            }
-            return "Overlook"
-        }
-
-        let deviceLabel: String
-        if let device {
-            if device.type == .glinetComet {
-                deviceLabel = "GLKVM"
-            } else {
-                deviceLabel = device.type.displayName
-            }
-        } else {
-            deviceLabel = "Overlook"
-        }
-
-        let connectionState: String
-        if device == nil || isConnected == false {
-            connectionState = "Disconnected"
-        } else {
-            connectionState = "Connected"
-        }
-
-        let resolution: String
-        if let size = webRTCManager.videoSize {
-            resolution = "\(Int(size.width))x\(Int(size.height))"
-        } else {
-            resolution = "—"
-        }
-
-        let kbps: String
-        if let value = webRTCManager.inboundVideoKbps {
-            kbps = "\(value) kbps"
-        } else {
-            kbps = "— kbps"
-        }
-
-        let fps: String
-        if let value = webRTCManager.inboundFps {
-            fps = "\(Int(value.rounded())) fps dynamic"
-        } else {
-            fps = "— fps dynamic"
-        }
-
-        return "Overlook - \(deviceLabel) / \(connectionState) / \(resolution) / \(kbps) / \(fps)"
+        guard let device = kvmDeviceManager.connectedDevice, isConnected else { return "Overlook" }
+        return "Overlook – \(device.displayName)"
     }
 
     private func applyAppAppearance() {
@@ -127,7 +90,7 @@ struct ContentView: View {
     }
     
     var body: some View {
-        sessionPresentations(sessionContent)
+        sessionPresentations(sessionCommands(sessionEvents(sessionContent)))
     }
 
     private var sessionContent: some View {
@@ -137,20 +100,22 @@ struct ContentView: View {
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting,
+                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+                    recoveryMessage: sessionRecovery.phase.message,
                     isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
                     }
                 )
                 .ignoresSafeArea()
-                .allowsHitTesting(!showingSettings)
+                .allowsHitTesting(!showingSettings && !showingConnections)
             } else {
                 VideoSurfaceView(
                     isOCRModeEnabled: $isOCRModeEnabled,
                     selectedText: $selectedText,
                     isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting,
+                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+                    recoveryMessage: sessionRecovery.phase.message,
                     isViewOnly: isViewOnly,
                     onReconnect: {
                         reconnectToConnectedDevice()
@@ -159,101 +124,38 @@ struct ContentView: View {
                 // Covers the hidden title bar in clean view. Without clean view the content
                 // starts below the toolbar, so there is no safe area to ignore.
                 .ignoresSafeArea()
-                .allowsHitTesting(!showingSettings)
+                .allowsHitTesting(!showingSettings && !showingConnections)
             }
 
             if isFullscreen && !showingSettings && !showingConnections {
-                VStack(spacing: 0) {
-                    Color.clear
-                        .frame(height: 28)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            fullscreenHoverTask?.cancel()
-                            if hovering {
-                                fullscreenHoverTask = Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 350_000_000)
-                                    if isFullscreen {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            showFullscreenControls = true
-                                        }
-                                    }
-                                }
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    showFullscreenControls = false
-                                }
-                            }
-                        }
+                fullscreenToolbar
+            }
 
-                    if showFullscreenControls {
-                        HStack(spacing: 10) {
-                            Button(action: { showingConnections.toggle() }) {
-                                Image(systemName: "personalhotspot")
-                            }
-                            .help("Connections")
-
-                            Button(action: { fitWindowToGuest() }) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            }
-                            .disabled(webRTCManager.videoSize == nil)
-                            .help("Fit window to guest")
-                            .accessibilityLabel("Fit window to guest")
-
-                            Button(action: { toggleOCR() }) {
-                                Image(systemName: isOCRModeEnabled ? "text.viewfinder" : "doc.text")
-                            }
-                            .disabled(!isConnected)
-                            .help(isOCRModeEnabled ? "Disable OCR Selection" : "Enable OCR Selection")
-
-                            viewOnlyToggleButton
-
-                            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
-                                Image(systemName: "gearshape")
-                            }
-                            .disabled(!isConnected)
-                            .help("Settings")
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.top, 6)
-                        .padding(.leading, 12)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .transition(.opacity)
+            if !isConnected && !webRTCManager.isConnecting && webRTCManager.connectFailureMessage == nil {
+                Rectangle().fill(Color(nsColor: .underPageBackgroundColor).gradient).ignoresSafeArea()
+                if !showingConnections {
+                    VStack(spacing: 14) {
+                        Image(systemName: "display.2").font(.system(size: 42)).foregroundStyle(.secondary)
+                        Text("Overlook").font(.title.bold())
+                        Button("Show Connections") { showingConnections = true }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
                     }
-
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if showingSettings || showingConnections {
-                Color.black.opacity(0.18)
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showingSettings = false
-                            showingConnections = false
-                        }
-                    }
-            }
-
-            WebUISettingsPanel(isPresented: $showingSettings)
-                .frame(width: 360)
-                .offset(x: showingSettings ? 0 : 360)
-                .animation(Animation.easeInOut(duration: 0.2), value: showingSettings)
-                .allowsHitTesting(showingSettings)
-
-            VStack(spacing: 0) {
+            if showingConnections {
+                if isConnected {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                        .onTapGesture { showingConnections = false }
+                }
                 ConnectionsPopoverView(
-                    selectedDevice: $selectedDevice,
+                    selectedDevice: Binding(get: { selectedDevice }, set: { deviceChoice = $0 }),
                     isConnected: isConnected,
                     isScanning: kvmDeviceManager.isScanning,
                     devices: kvmDeviceManager.availableDevices,
-                    connectedDeviceName: kvmDeviceManager.connectedDevice?.name,
+                    connectedDevice: kvmDeviceManager.connectedDevice,
                     selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
                     latency: webRTCManager.latency,
                     videoSize: webRTCManager.videoSize,
@@ -272,40 +174,50 @@ struct ContentView: View {
                     onScan: {
                         kvmDeviceManager.scanForDevices()
                     },
-                    onManualConnect: {
-                        showingManualConnect = true
-                    },
+                    savedDeviceAddress: savedDeviceAddress,
+                    onAddDevice: { presentDeviceForm(savingOnly: true) },
                     onToggleConnection: {
                         toggleConnection()
                     },
-                    onForgetSelectedDevice: {
-                        guard let device = selectedDevice else { return }
-                        guard device.id.hasPrefix("saved-") else { return }
+                    onForgetSelectedDevice: { device in
+                        guard device.id.hasPrefix("saved-"),
+                              kvmDeviceManager.connectedDevice?.matches(host: device.host, port: device.port) != true else { return }
                         kvmDeviceManager.forgetDevice(device)
-                        selectedDevice = nil
+                        if deviceChoice?.id == device.id { deviceChoice = nil }
                     },
-                    onForgetSelectedPassword: {
-                        guard let device = selectedDevice else { return }
+                    onForgetSelectedPassword: { device in
                         kvmDeviceManager.forgetSavedPassword(for: device)
+                    },
+                    isConnecting: isConnecting,
+                    onClose: { showingConnections = false },
+                    onSettings: {
+                        if isConnected { settingsPage = .hardware }
+                        openSettings()
                     }
                 )
-                .frame(width: 360)
-                .background(.ultraThinMaterial)
-                .padding(.top, 8)
-
-                Spacer(minLength: 0)
+                .frame(maxWidth: 404)
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isConnected ? .topTrailing : .center)
+                .transition(.opacity)
             }
-            .frame(maxHeight: .infinity)
-            .offset(x: showingConnections ? 0 : 360)
-            .animation(.easeInOut(duration: 0.2), value: showingConnections)
-            .allowsHitTesting(showingConnections)
+        }
+        .animation(.easeOut(duration: 0.15), value: showingConnections)
+        .onGeometryChange(for: ContentControlBar.Layout.self) { geometry in
+            ContentControlBar.Layout(width: geometry.size.width)
+        } action: { layout in
+            toolbarLayout = layout
         }
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, isCleanView: $isCleanView))
-        .background(WindowTitleSetter(title: windowTitle, isTitleHidden: isCleanView))
+        .background(WindowTitleSetter(title: windowTitle, isCleanView: isCleanView,
+                                      compactTitle: toolbarLayout == .minimal))
         .background(WindowReferenceSetter(window: $windowRef))
         .focusedSceneValue(\.cleanView, focusedCleanViewBinding)
         .focusedSceneValue(\.viewOnlyMode, focusedViewOnlyBinding)
         .preferredColorScheme(preferredColorScheme)
+    }
+
+    private func sessionEvents(_ content: some View) -> some View {
+        content
         .onAppear {
             applyAppAppearance()
             inputManager.setup(with: webRTCManager)
@@ -316,12 +228,51 @@ struct ContentView: View {
             if !didAutoOpenConnections, !isConnected {
                 didAutoOpenConnections = true
                 showingConnections = true
+                if let device = kvmDeviceManager.takeStartupDevice() {
+                    deviceChoice = device
+                    connectToDevice(device)
+                }
             }
         }
+        .onChange(of: recoverySignal, initial: true) { _, signal in
+            if signal.interrupted { inputManager.releaseExclusiveControl() }
+            let client = kvmDeviceManager.glkvmClient
+            let device = kvmDeviceManager.connectedDevice
+            sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
+        }
+        .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: isOCRModeEnabled) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
         .onChange(of: showingSettings) { _, _ in
             updateInputCaptureForUIOverlays()
         }
         .onChange(of: showingConnections) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: showingManualConnect || showingPasswordPrompt || isShowingOCRResult) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: mediaLibrary?.id) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: mediaLibrary?.active) { _, active in
+            if active == false {
+                mediaLibrary?.close()
+                mediaLibrary = nil
+            }
+        }
+        .onChange(of: powerControls?.id) { _, _ in
+            updateInputCaptureForUIOverlays()
+        }
+        .onChange(of: powerControls?.active) { _, active in
+            if active == false { powerControls = nil }
+        }
+        .onChange(of: inputManager.usesExclusiveKeyboard) { _, exclusive in
+            if !exclusive && isConnected && !isViewOnly {
+                isInputCapturePausedForUI = true
+                pausedCaptureKeyboardWasEnabled = true
+                pausedCaptureMouseWasEnabled = true
+            }
             updateInputCaptureForUIOverlays()
         }
         .onChange(of: inputManager.pasteErrorMessage) { _, _ in
@@ -351,24 +302,31 @@ struct ContentView: View {
         .onChange(of: webRTCManager.videoSize, initial: true) { _, size in
             windowSizeController.setVideoSize(size)
         }
-        .onReceive(kvmDeviceManager.$connectedDevice) { device in
-            Task { @MainActor in
-                if let device {
-                    suppressDeviceAutoConnect = true
-                    selectedDevice = device
-                    isConnected = true
-                    DispatchQueue.main.async {
-                        suppressDeviceAutoConnect = false
-                    }
-                } else {
-                    isConnected = false
-                }
+    }
+
+    private func sessionCommands(_ content: some View) -> some View {
+        content
+        .onChange(of: kvmDeviceManager.connectedDevice?.id, initial: true) { _, _ in
+            if let device = kvmDeviceManager.connectedDevice {
+                deviceChoice = device
+                isConnected = true
+                showingConnections = false
+            } else {
+                if isConnected { showingConnections = true }
+                isConnected = false
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .overlookToggleCopyMode)) { _ in
-            Task { @MainActor in
-                isOCRModeEnabled.toggle()
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .overlookManualConnect)) { note in
+            guard windowRef?.isKeyWindow == true, !isConnecting, !showingSettings else { return }
+            presentDeviceForm(savingOnly: note.object as? Bool == true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .overlookOpenSettings)) { _ in
+            guard windowRef?.isKeyWindow == true else { return }
+            openSettings()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .overlookSelectTextToCopy)) { note in
+            guard let window = note.object as? NSWindow, windowRef === window, canSelectScreenText else { return }
+            isOCRModeEnabled = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .overlookToggleCleanView)) { note in
             toggleCleanViewFromShortcut(note)
@@ -380,7 +338,27 @@ struct ContentView: View {
 
     private func sessionPresentations(_ content: some View) -> some View {
         content
-        .sheet(isPresented: $isShowingOCRResult) {
+        .sheet(isPresented: $showingAudio) {
+            if let device = kvmDeviceManager.connectedDevice {
+                QuickAudioPanel(manager: webRTCManager, device: device)
+            }
+        }
+        .sheet(isPresented: $showingSettings) {
+            WebUISettingsPanel(isPresented: $showingSettings, page: $settingsPage,
+                               settingsDevice: kvmDeviceManager.connectedDevice ?? selectedDevice) {
+                showingConnections = true
+                showingSettings = false
+            }
+        }
+        .sheet(item: $mediaLibrary) { library in
+            VirtualMediaPanel(library: library)
+        }
+        .sheet(item: $powerControls) { control in
+            ATXPowerSheet(control: control)
+        }
+        .sheet(isPresented: $isShowingOCRResult, onDismiss: {
+            isOCRModeEnabled = false
+        }) {
             OCRResultView(selectedText: $selectedText)
         }
         .sheet(isPresented: $showingManualConnect) {
@@ -389,9 +367,8 @@ struct ContentView: View {
                 hostPort: $manualHostPort,
                 port: $manualPort,
                 password: $manualPassword,
-                onConnect: {
-                    manualConnect()
-                }
+                savingOnly: savingDeviceOnly,
+                onConnect: manualConnect
             )
         }
         .sheet(isPresented: $showingPasswordPrompt) {
@@ -412,6 +389,22 @@ struct ContentView: View {
                     pendingPassword = ""
                 }
             )
+        }
+        .alert(
+            "Keyboard capture unavailable",
+            isPresented: Binding(
+                get: { inputManager.keyboardCaptureError != nil },
+                set: { if !$0 { inputManager.keyboardCaptureError = nil } }
+            )
+        ) {
+            Button("Open Accessibility Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(inputManager.keyboardCaptureError ?? "")
         }
         .alert(
             "Paste Failed",
@@ -450,44 +443,119 @@ struct ContentView: View {
 
     @ToolbarContentBuilder
     private var windowToolbar: some ToolbarContent {
-        if isFullscreen == false {
-            ToolbarItemGroup(placement: .automatic) {
-                Button(action: { showingConnections.toggle() }) {
-                    Image(systemName: "personalhotspot")
-                }
-                .help("Connections")
-
-                Button(action: { fitWindowToGuest() }) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .disabled(webRTCManager.videoSize == nil)
-                .help("Fit window to guest")
-                .accessibilityLabel("Fit window to guest")
-
-                Button(action: { toggleOCR() }) {
-                    Image(systemName: isOCRModeEnabled ? "text.viewfinder" : "doc.text")
-                }
-                .disabled(!isConnected)
-                .help(isOCRModeEnabled ? "Disable OCR Selection" : "Enable OCR Selection")
-
-                cleanViewButton
-
-                viewOnlyToggleButton
-
-                Button(action: { withAnimation(.easeInOut(duration: 0.2)) { showingSettings.toggle() } }) {
-                    Image(systemName: "gearshape")
-                }
-                .disabled(!isConnected)
-                .help("Settings")
+        if !isFullscreen {
+            // AppKit can leave the old, wider item in overflow until the next resize.
+            // Recreate it only when crossing a layout breakpoint.
+            let item = ToolbarItem(id: "viewer.\(toolbarLayout.rawValue)", placement: .automatic) { viewerToolbar }
+            if #available(macOS 26.0, *) {
+                item.sharedBackgroundVisibility(.hidden)
+            } else {
+                item
             }
         }
     }
 
-    private var cleanViewButton: some View {
-        Button(action: { isCleanView = true }) {
-            Image(systemName: "rectangle.inset.filled")
+    private var viewerToolbar: some View {
+        let client = kvmDeviceManager.glkvmClient
+        return ContentControlBar(
+            layout: toolbarLayout, fullscreen: isFullscreen,
+            connected: isConnected, connecting: isConnecting, reconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+            devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
+            selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
+            canTypeClipboard: canSelectScreenText && !isOCRModeEnabled && inputManager.canTypeMacClipboard,
+            canCopyScreenText: canSelectScreenText,
+            shortcuts: inputManager.remoteKeyboardShortcuts,
+            microphoneOn: webRTCManager.micEnabled,
+            canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
+                && !isReconnecting && !isViewOnly && !showingSettings && !showingConnections
+        ) { action in
+            switch action {
+            case .devices: showingConnections.toggle()
+            case .fit: fitWindowToGuest()
+            case .clean: isCleanView = true
+            case .typeClipboard:
+                if let client, let window = windowRef, canSelectScreenText, !isOCRModeEnabled {
+                    inputManager.typeMacClipboard(in: window, to: client)
+                }
+            case .copyText:
+                if canSelectScreenText { isOCRModeEnabled.toggle() }
+            case .viewOnly: setViewOnly(!isViewOnly)
+            case .audio: showingAudio = true
+            case .media: openMediaLibrary()
+            case .power: openPowerControls()
+            case .settings: openSettings()
+            }
         }
-        .help("Clean View: show only the remote screen. Press ⌃⌘C or choose View → Clean View to leave it.")
+    }
+
+    private var fullscreenToolbar: some View {
+        // Keep the reveal area and buttons in one hover region so moving onto a button
+        // does not dismiss the bar. The rest of the video still receives pointer input.
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 28)
+            if showFullscreenControls {
+                viewerToolbar
+                    .padding(6)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .padding(.bottom, 6)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            fullscreenHoverTask?.cancel()
+            if hovering {
+                fullscreenHoverTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    guard !Task.isCancelled, isFullscreen else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { showFullscreenControls = true }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { showFullscreenControls = false }
+            }
+        }
+        .onDisappear {
+            fullscreenHoverTask?.cancel()
+            showFullscreenControls = false
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func openSettings() {
+        guard !showingManualConnect, !showingPasswordPrompt, !isShowingOCRResult,
+              powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
+        showingSettings = true
+    }
+
+    private func openMediaLibrary() {
+        let manager = kvmDeviceManager
+        let input = inputManager
+        guard !input.isViewOnly, !isReconnecting, let device = manager.connectedDevice,
+              let client = manager.glkvmClient, powerControls == nil, mediaLibrary == nil else { return }
+        let deviceID = device.id
+        input.releaseExclusiveControl()
+        mediaLibrary = MediaLibrary(target: device.displayName, client: client) {
+            manager.connectedDevice?.id == deviceID && manager.glkvmClient === client && !input.isViewOnly
+        }
+    }
+
+    private func openPowerControls() {
+        let manager = kvmDeviceManager
+        let input = inputManager
+        guard !input.isViewOnly, !isReconnecting, let device = manager.connectedDevice,
+              let client = manager.glkvmClient else { return }
+        let deviceID = device.id
+        input.releaseExclusiveControl()
+        powerControls = ATXPower(
+            target: "\(device.displayName) (\(device.connectionString))",
+            read: { try await client.getAtxState() },
+            press: { try await client.performATXAction($0) },
+            isCurrent: {
+                manager.connectedDevice?.id == deviceID && manager.glkvmClient === client && !input.isViewOnly
+            }
+        )
     }
 
     /// Handles ⌃⌘C intercepted during keyboard capture for this window.
@@ -502,15 +570,6 @@ struct ContentView: View {
         isFullscreen ? nil : $isCleanView
     }
 
-    private var viewOnlyToggleButton: some View {
-        Button(action: { setViewOnly(!isViewOnly) }) {
-            Image(systemName: isViewOnly ? "eye" : "computermouse")
-        }
-        .disabled(!isConnected)
-        .help(isViewOnly ? "Switch to Control (⌘⇧M)" : "Switch to View Only (⌘⇧M)")
-        .accessibilityLabel(isViewOnly ? "Switch to Control" : "Switch to View Only")
-    }
-
     /// Published to the View menu only while connected, so the menu item is disabled otherwise.
     private var focusedViewOnlyBinding: Binding<Bool>? {
         guard isConnected else { return nil }
@@ -523,17 +582,15 @@ struct ContentView: View {
     }
 
     private func connectToDevice(_ device: KVMDevice, password: String? = nil, rememberPassword: Bool? = nil) {
-        Task {
+        guard kvmDeviceManager.beginConnectionAttempt() else { return }
+        Task { @MainActor in
+            defer { kvmDeviceManager.endConnectionAttempt() }
             do {
                 let connectedDevice = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
                 await MainActor.run {
-                    suppressDeviceAutoConnect = true
-                    selectedDevice = connectedDevice
+                    deviceChoice = connectedDevice
                     isConnected = true
                     showingConnections = false
-                }
-                DispatchQueue.main.async {
-                    suppressDeviceAutoConnect = false
                 }
 
                 if let client = kvmDeviceManager.glkvmClient {
@@ -583,20 +640,56 @@ struct ContentView: View {
         }
     }
 
+    private var recoverySignal: SessionRecovery.Signal {
+        let healthy = webRTCManager.isConnected && !webRTCManager.isStreamStalled &&
+            !inputManager.isGLKVMWebSocketLost && !webRTCManager.signalingLost
+        let lost = webRTCManager.isStreamStalled || inputManager.isGLKVMWebSocketLost ||
+            (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
+            webRTCManager.signalingLost || webRTCManager.connectFailureMessage != nil
+        return .init(session: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init),
+                     healthy: healthy, interrupted: lost && !isReconnecting && !isConnecting)
+    }
+
+    private func recoverSession(device: KVMDevice?, client: GLKVMClient?) async -> SessionRecovery.Result {
+        guard let device, let client else { return .retry }
+        func current() -> Bool {
+            !Task.isCancelled && kvmDeviceManager.glkvmClient === client && kvmDeviceManager.connectedDevice?.id == device.id
+        }
+        guard current(), !isConnecting, !isReconnecting else { return .retry }
+        do {
+            try await client.authCheck()
+        } catch GLKVMClient.ClientError.httpError(let status, _) where status == 401 || status == 403 {
+            return .attention("Your session expired. Choose Reconnect to sign in.")
+        } catch is DeviceCertificateMismatch {
+            return .attention("The KVM certificate changed. Choose Reconnect to review it.")
+        } catch {
+            return .retry
+        }
+        guard current() else { return .retry }
+        await inputManager.reconnectGLKVMWebSocket()
+        guard current() else { return .retry }
+        await webRTCManager.reconnect(to: device)
+        return .negotiating
+    }
+
     /// Rebuilds the device WebSocket (input, and what keeps the streamer running) and the
     /// WebRTC session. If the device no longer accepts the session token, e.g. after kvmd
     /// restarted, it goes through the normal connect path instead, which asks for the password.
     private func reconnectToConnectedDevice() {
         guard !isReconnecting, let device = kvmDeviceManager.connectedDevice else { return }
+        sessionRecovery.stop()
         let client = kvmDeviceManager.glkvmClient
         isReconnecting = true
         Task { @MainActor in
             defer { isReconnecting = false }
-            if let client, await isSessionRejected(by: client) {
+            let rejected = if let client { await isSessionRejected(by: client) } else { false }
+            guard client === kvmDeviceManager.glkvmClient else { return }
+            if rejected {
                 connectToDevice(device)
                 return
             }
             await inputManager.reconnectGLKVMWebSocket()
+            guard client === kvmDeviceManager.glkvmClient else { return }
             await webRTCManager.reconnect(to: device)
         }
     }
@@ -617,49 +710,41 @@ struct ContentView: View {
         }
     }
 
-    private func manualConnect() {
-        let trimmed = manualHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    private func presentDeviceForm(savingOnly: Bool) {
+        guard !showingManualConnect, !showingPasswordPrompt, !showingSettings,
+              powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
+        savingDeviceOnly = savingOnly
+        savedDeviceAddress = nil
+        manualHostPort = ""
+        manualPort = "443"
+        manualPassword = ""
+        showingConnections = true
+        showingManualConnect = true
+    }
 
-        var host = trimmed
-        var portString = manualPort.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let schemeRange = host.range(of: "://") {
-            host = String(host[schemeRange.upperBound...])
+    private func manualConnect(customName: String) {
+        guard let address = KVMAddress(manualHostPort, port: manualPort) else { return }
+        if savingDeviceOnly {
+            let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: customName)
+            savedDeviceAddress = device.connectionString
+            deviceChoice = device
+            return
         }
-
-        if let colonIndex = host.lastIndex(of: ":") {
-            let maybeHost = String(host[..<colonIndex])
-            let maybePort = String(host[host.index(after: colonIndex)...])
-            if !maybeHost.isEmpty, !maybePort.isEmpty {
-                host = maybeHost
-                portString = maybePort
-            }
-        }
-
-        let port = Int(portString) ?? 443
-        let device = kvmDeviceManager.addManualDevice(host: host, port: port, type: .glinetComet)
-
-        suppressDeviceAutoConnect = true
-        selectedDevice = device
-        DispatchQueue.main.async {
-            suppressDeviceAutoConnect = false
-        }
+        let device = kvmDeviceManager.addManualDevice(host: address.host, port: address.port, type: .glinetComet, customName: customName)
+        deviceChoice = device
 
         let password = manualPassword.trimmingCharacters(in: .whitespacesAndNewlines)
         connectToDevice(device, password: password.isEmpty ? nil : password)
     }
 
     private func describeConnectionError(_ error: Error) -> String {
-        if let describable = error as? CustomStringConvertible {
-            return describable.description
-        }
-        return error.localizedDescription
+        String(describing: error)
     }
 
     private func toggleConnection() {
         if isConnected {
-            webRTCManager.disconnect()
+            sessionRecovery.stop()
+            webRTCManager.disconnect(endingSession: true)
 
             let client = kvmDeviceManager.glkvmClient
             Task {
@@ -676,9 +761,14 @@ struct ContentView: View {
         }
     }
     
-    @MainActor
-    private func toggleOCR() {
-        isOCRModeEnabled.toggle()
+    private var hasViewerOverlay: Bool {
+        showingAudio || showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
+            isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
+    }
+
+    private var canSelectScreenText: Bool {
+        isConnected && webRTCManager.isConnected && !isConnecting && !isReconnecting &&
+            !webRTCManager.isStreamStalled && !hasViewerOverlay
     }
 
     @MainActor
@@ -733,7 +823,16 @@ struct ContentView: View {
     @MainActor
     private func updateInputCaptureForUIOverlays() {
         // The paste error alert counts too, so its keyboard input is not sent to the remote.
-        let overlayOpen = showingSettings || showingConnections || inputManager.pasteErrorMessage != nil
+        let overlayOpen = hasViewerOverlay || isOCRModeEnabled
+        if inputManager.usesExclusiveKeyboard {
+            if overlayOpen && (inputManager.hasExclusiveControl || inputManager.isPasteInProgress) {
+                inputManager.releaseHeldInput()
+            }
+            isInputCapturePausedForUI = false
+            pausedCaptureKeyboardWasEnabled = nil
+            pausedCaptureMouseWasEnabled = nil
+            return
+        }
 
         if overlayOpen {
             if isInputCapturePausedForUI == false {
@@ -1212,7 +1311,8 @@ extension WindowAspectRatioSetter.Coordinator: NSWindowDelegate {
 
 private struct WindowTitleSetter: NSViewRepresentable {
     let title: String
-    let isTitleHidden: Bool
+    let isCleanView: Bool
+    let compactTitle: Bool
 
     func makeNSView(context: Context) -> NSView {
         NSView(frame: .zero)
@@ -1224,8 +1324,8 @@ private struct WindowTitleSetter: NSViewRepresentable {
             if window.title != title {
                 window.title = title
             }
-            if window.styleMask.contains(.fullScreen) == false, isTitleHidden == false {
-                window.titleVisibility = .visible
+            if !window.styleMask.contains(.fullScreen), !isCleanView {
+                window.titleVisibility = compactTitle ? .hidden : .visible
             }
         }
     }
@@ -1237,7 +1337,7 @@ struct ConnectionsPopoverView: View {
     let isConnected: Bool
     let isScanning: Bool
     let devices: [KVMDevice]
-    let connectedDeviceName: String?
+    let connectedDevice: KVMDevice?
     let selectedDeviceHasSavedPassword: Bool
     let latency: Int
 
@@ -1257,208 +1357,216 @@ struct ConnectionsPopoverView: View {
     let audioIceCurrentRoundTripTimeMs: Int?
 
     let onScan: () -> Void
-    let onManualConnect: () -> Void
+    let savedDeviceAddress: String?
+    let onAddDevice: () -> Void
     let onToggleConnection: () -> Void
-    let onForgetSelectedDevice: () -> Void
-    let onForgetSelectedPassword: () -> Void
+    let onForgetSelectedDevice: (KVMDevice) -> Void
+    let onForgetSelectedPassword: (KVMDevice) -> Void
+
+    let isConnecting: Bool
+    let onClose: () -> Void
+    let onSettings: () -> Void
+
+    @State private var showStatistics = false
+    @State private var forgettingDevice: KVMDevice?
+    @State private var forgettingPassword: KVMDevice?
+
+    private var otherActiveDevice: KVMDevice? {
+        guard let connectedDevice, connectedDevice.id != selectedDevice?.id else { return nil }
+        return connectedDevice
+    }
 
     var body: some View {
-        let resolutionText: String = {
-            guard let videoSize, videoSize.width > 0, videoSize.height > 0 else { return "—" }
-            return "\(Int(videoSize.width))x\(Int(videoSize.height))"
-        }()
+        ViewThatFits(in: .vertical) {
+            panel.fixedSize(horizontal: false, vertical: true)
+            ScrollView { panel }
+        }
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
+        .alert("Forget this device?", isPresented: pending($forgettingDevice), presenting: forgettingDevice) { device in
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Device", role: .destructive) { onForgetSelectedDevice(device) }
+        } message: { device in
+            Text("This removes \(device.displayName) and its saved sign-in information and certificate from this Mac.")
+        }
+        .alert("Forget saved password?", isPresented: pending($forgettingPassword), presenting: forgettingPassword) { device in
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Password", role: .destructive) { onForgetSelectedPassword(device) }
+        } message: { device in
+            Text("The password for \(device.displayName) will be removed from Keychain. The device will stay in the list.")
+        }
+    }
 
-        let kbpsText = inboundVideoKbps.map { "\($0) kbps" } ?? "— kbps"
-        let fpsText = inboundFps.map { "\(Int($0.rounded())) fps" } ?? "— fps"
-        let playoutDelayText = inboundVideoPlayoutDelayMs.map { "\($0) ms" } ?? "—"
-        let jitterText = inboundVideoJitterMs.map { "\($0) ms" } ?? "—"
-        let decodeText = inboundVideoDecodeMs.map { "\($0) ms" } ?? "—"
-        let lossText = inboundVideoPacketsLost.map { String($0) } ?? "—"
-        let rttText = iceCurrentRoundTripTimeMs.map { "\($0) ms" } ?? "—"
+    private func pending(_ device: Binding<KVMDevice?>) -> Binding<Bool> {
+        Binding(get: { device.wrappedValue != nil }, set: { if !$0 { device.wrappedValue = nil } })
+    }
 
-        let audioKbpsText = inboundAudioKbps.map { "\($0) kbps" } ?? "— kbps"
-        let audioPlayoutDelayText = inboundAudioPlayoutDelayMs.map { "\($0) ms" } ?? "—"
-        let audioJitterText = inboundAudioJitterMs.map { "\($0) ms" } ?? "—"
-        let audioLossText = inboundAudioPacketsLost.map { String($0) } ?? "—"
-        let audioRttText = audioIceCurrentRoundTripTimeMs.map { "\($0) ms" } ?? "—"
-
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Connections")
-                    .font(.headline)
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "display.2")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 11))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Connections").font(.title2.bold())
+                    HStack(spacing: 6) {
+                        Circle().fill(isConnected ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                        Text(isConnected ? "Connected" : isConnecting ? "Connecting…" : "Disconnected")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                }
                 Spacer()
-                Button(action: onToggleConnection) {
-                    Image(systemName: isConnected ? "personalhotspot.slash" : "personalhotspot")
+                if !isConnected {
+                    Button(action: onSettings) { Image(systemName: "gearshape") }
+                        .disabled(isConnecting).accessibilityLabel("Settings").help("Open Settings")
                 }
-                .disabled(!isConnected && selectedDevice == nil)
-                .help(isConnected ? "Disconnect" : "Connect")
+                Button(action: onClose) { Image(systemName: "xmark.circle.fill").font(.title3) }
+                    .keyboardShortcut(.cancelAction).accessibilityLabel("Close connections").help("Close")
             }
-
-            Picker("Device", selection: $selectedDevice) {
-                Text("Select Device").tag(nil as KVMDevice?)
-                ForEach(devices) { device in
-                    Text(device.name).tag(device as KVMDevice?)
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            if selectedDeviceHasSavedPassword {
+            .buttonStyle(.borderless)
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Password saved in Keychain", systemImage: "key")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
+                    Text("Devices").font(.headline)
                     Spacer()
-
-                    Button("Forget Password") { onForgetSelectedPassword() }
-                        .controlSize(.small)
+                    Button(action: onScan) {
+                        Label(isScanning ? "Scanning…" : "Scan", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isScanning || isConnecting)
+                    Button(action: onAddDevice) { Label("Add Device…", systemImage: "plus") }
+                        .disabled(isConnecting)
+                }
+                if let savedDeviceAddress {
+                    Label("Saved \(savedDeviceAddress)", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-
-            HStack {
-                Button("Scan") { onScan() }
-                    .disabled(isScanning)
-
-                Button("Manual Connect…") { onManualConnect() }
-
-                Button("Forget") { onForgetSelectedDevice() }
-                    .disabled(isConnected || selectedDevice?.id.hasPrefix("saved-") != true)
-
-                Spacer()
-
-                if isScanning {
-                    ProgressView()
-                        .controlSize(.small)
+            deviceSelection
+            if isConnected {
+                if let active = otherActiveDevice {
+                    Label("Connected to \(active.displayName)", systemImage: "display")
+                        .font(.headline).lineLimit(1).help(active.connectionString)
                 }
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(connectedDeviceName ?? (selectedDevice?.name ?? "No Device"))
-                    .font(.caption)
-
-                HStack {
-                    Text(isConnected ? "Connected" : "Disconnected")
-                        .font(.caption)
-                        .foregroundColor(isConnected ? .green : .red)
-
-                    Spacer()
-
-                    Text("Latency: \(latency)ms")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("WebRTC")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                HStack {
-                    Text("Video")
-                        .font(.caption)
-                    Spacer()
-                    Text("\(resolutionText) · \(fpsText) · \(kbpsText)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Playout")
-                        .font(.caption)
-                    Spacer()
-                    Text(playoutDelayText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Jitter")
-                        .font(.caption)
-                    Spacer()
-                    Text(jitterText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Decode")
-                        .font(.caption)
-                    Spacer()
-                    Text(decodeText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Lost")
-                        .font(.caption)
-                    Spacer()
-                    Text(lossText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("ICE RTT")
-                        .font(.caption)
-                    Spacer()
-                    Text(rttText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                if inboundAudioKbps != nil || inboundAudioJitterMs != nil || inboundAudioPacketsLost != nil || audioIceCurrentRoundTripTimeMs != nil {
-                    HStack {
-                        Text("Audio")
-                            .font(.caption)
-                        Spacer()
-                        Text(audioKbpsText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                statistics
+                HStack(spacing: 8) {
+                    Button(action: onSettings) { Label("KVM Hardware…", systemImage: "cpu") }
+                        .help("Hardware settings for the connected KVM")
+                    Button(action: onToggleConnection) {
+                        Text(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect")
+                            .lineLimit(1).frame(maxWidth: .infinity)
                     }
-
-                    HStack {
-                        Text("Audio Playout")
-                            .font(.caption)
-                        Spacer()
-                        Text(audioPlayoutDelayText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                }
+                .controlSize(.large)
+            } else {
+                if selectedDevice != nil {
+                    Button(action: onToggleConnection) {
+                        HStack(spacing: 8) {
+                            if isConnecting { ProgressView().controlSize(.small) }
+                            Text(isConnecting ? "Connecting…" : "Connect").fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-
-                    HStack {
-                        Text("Audio Jitter")
-                            .font(.caption)
-                        Spacer()
-                        Text(audioJitterText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-
-                    HStack {
-                        Text("Audio Lost")
-                            .font(.caption)
-                        Spacer()
-                        Text(audioLossText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-
-                    HStack {
-                        Text("Audio ICE RTT")
-                            .font(.caption)
-                        Spacer()
-                        Text(audioRttText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(isConnecting)
                 }
             }
         }
-        .padding(14)
+        .padding(22)
+    }
+
+    @ViewBuilder private var deviceSelection: some View {
+        if let device = selectedDevice {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    ConnectionDevicePicker(devices: devices, selection: $selectedDevice)
+                        .frame(maxWidth: .infinity)
+                    RenameConnectionButton(device: device).fixedSize()
+                    let canForget = device.id.hasPrefix("saved-") && device.id != connectedDevice?.id
+                    if canForget || selectedDeviceHasSavedPassword {
+                        Menu {
+                            if selectedDeviceHasSavedPassword {
+                                Button("Forget Password…") { forgettingPassword = device }
+                            }
+                            if canForget {
+                                Button("Forget Device…", role: .destructive) { forgettingDevice = device }
+                            }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Manage device").accessibilityLabel("Manage device")
+                    }
+                }
+                HStack {
+                    Text(device.connectionString).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(device.connectionString)
+                    Spacer()
+                    if selectedDeviceHasSavedPassword {
+                        Label("Password saved", systemImage: "key").fixedSize()
+                    }
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                AutomaticConnectionToggle(device: device)
+            }
+            .disabled(isConnecting)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(isScanning ? "Looking for devices…" : "No devices available").font(.headline)
+                Text("Scan the network or choose Add Device to enter a KVM address.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var statistics: some View {
+        VStack(spacing: 12) {
+            if let size = videoSize {
+                statistic("Resolution", "\(Int(size.width)) × \(Int(size.height))")
+            }
+            if let fps = inboundFps { statistic("Frame rate", "\(Int(fps.rounded())) fps") }
+            statistic("Latency", "\(latency) ms")
+            Divider()
+            DisclosureGroup(isExpanded: $showStatistics) {
+                VStack(spacing: 8) {
+                    metric("Video bitrate", inboundVideoKbps, "kbps")
+                    metric("Playout delay", inboundVideoPlayoutDelayMs)
+                    metric("Jitter", inboundVideoJitterMs)
+                    metric("Decode time", inboundVideoDecodeMs)
+                    metric("Packets lost", inboundVideoPacketsLost, "")
+                    metric("Round trip (ICE)", iceCurrentRoundTripTimeMs)
+                    if [inboundAudioKbps, inboundAudioPlayoutDelayMs, inboundAudioJitterMs,
+                        inboundAudioPacketsLost, audioIceCurrentRoundTripTimeMs].contains(where: { $0 != nil }) {
+                        Divider()
+                        metric("Audio bitrate", inboundAudioKbps, "kbps")
+                        metric("Audio playout delay", inboundAudioPlayoutDelayMs)
+                        metric("Audio jitter", inboundAudioJitterMs)
+                        metric("Audio packets lost", inboundAudioPacketsLost, "")
+                        metric("Audio round trip", audioIceCurrentRoundTripTimeMs)
+                    }
+                }
+                .padding(.top, 8).font(.callout)
+            } label: {
+                Text("Stream details")
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation { showStatistics.toggle() }
+                    }
+            }
+        }
+        .monospacedDigit()
+    }
+
+    @ViewBuilder private func metric(_ title: String, _ value: Int?, _ unit: String = "ms") -> some View {
+        if let value { statistic(title, unit.isEmpty ? String(value) : "\(value) \(unit)") }
+    }
+
+    private func statistic(_ label: String, _ reading: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(reading)
+        }
     }
 }
 
@@ -1468,4 +1576,5 @@ struct ConnectionsPopoverView: View {
         .environmentObject(InputManager())
         .environmentObject(OCRManager())
         .environmentObject(KVMDeviceManager())
+        .environmentObject(SessionRecovery())
 }

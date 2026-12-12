@@ -16,16 +16,28 @@ struct OverlookApp: App {
                 .environmentObject(appDelegate.inputManager)
                 .environmentObject(appDelegate.ocrManager)
                 .environmentObject(appDelegate.kvmDeviceManager)
+                .environmentObject(appDelegate.sessionRecovery)
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)
         .windowResizability(.automatic)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    NotificationCenter.default.post(name: .overlookOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             WindowSizeCommands()
             CleanViewCommands()
             InputModeCommands()
         }
     }
+}
+
+extension Notification.Name {
+    static let overlookManualConnect = Notification.Name("overlook.manualConnect")
+    static let overlookOpenSettings = Notification.Name("overlook.openSettings")
 }
 
 struct CleanViewKey: FocusedValueKey {
@@ -98,6 +110,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let inputManager = InputManager()
     let ocrManager = OCRManager()
     let kvmDeviceManager = KVMDeviceManager()
+    let sessionRecovery = SessionRecovery()
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         menuBarAgent = MenuBarAgent(

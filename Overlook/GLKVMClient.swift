@@ -246,7 +246,8 @@ final class GLKVMClient {
 
     /// With `allowInsecureTLS`, the device's self-signed certificate is accepted if it matches
     /// the pin for `host:port` (see `DeviceTLSDelegate`); otherwise the system's checks apply.
-    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true) throws {
+    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true,
+         configuration: URLSessionConfiguration = .default) throws {
         let scheme = Self.defaultHTTPScheme(for: port)
         guard let url = URL(string: "\(scheme)://\(host):\(port)") else {
             throw ClientError.invalidBaseURL
@@ -255,7 +256,7 @@ final class GLKVMClient {
         self.baseURL = url
         self.authToken = authToken
 
-        let config = URLSessionConfiguration.default
+        let config = configuration.copy() as! URLSessionConfiguration
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
@@ -309,6 +310,10 @@ final class GLKVMClient {
         components.path = "/" + trimmed
         if !queryItems.isEmpty {
             components.queryItems = queryItems
+            // The console decodes query strings as forms. Preserve literal "+" in file names.
+            if trimmed.hasPrefix("api/msd/") {
+                components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
 
         guard let url = components.url else {
@@ -324,11 +329,12 @@ final class GLKVMClient {
         query: [URLQueryItem] = [],
         body: Data? = nil,
         contentType: String? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         responseType: Response.Type
     ) async throws -> Response {
         let url = try makeURL(path: path, queryItems: query)
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: cachePolicy)
         request.httpMethod = method
         request.httpBody = body
 
@@ -799,8 +805,10 @@ extension GLKVMClient {
         let response = try await request(
             method: "GET",
             path: "api/msd",
+            cachePolicy: .reloadIgnoringLocalCacheData,
             responseType: GLKVMResponse<GLKVMJSONObject>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
         return response.result
     }
 
@@ -815,7 +823,7 @@ extension GLKVMClient {
         if let rw {
             query.append(URLQueryItem(name: "rw", value: rw ? "true" : "false"))
         }
-        _ = try await request(
+        let response = try await request(
             method: "POST",
             path: "api/msd/set_params",
             query: query,
@@ -823,10 +831,11 @@ extension GLKVMClient {
             contentType: "application/x-www-form-urlencoded",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
     }
 
     func setMsdConnected(_ connected: Bool) async throws {
-        _ = try await request(
+        let response = try await request(
             method: "POST",
             path: "api/msd/set_connected",
             query: [URLQueryItem(name: "connected", value: connected ? "true" : "false")],
@@ -834,6 +843,7 @@ extension GLKVMClient {
             contentType: "application/x-www-form-urlencoded",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
     }
 
     func msdPartitionShow() async throws -> GLKVMMSDPartitionShowResult {
@@ -846,19 +856,24 @@ extension GLKVMClient {
     }
 
     func msdPartitionConnect() async throws {
-        _ = try await request(
-            method: "GET",
+        let response = try await request(
+            method: "POST",
             path: "api/msd/partition_connect",
+            query: [URLQueryItem(name: "path", value: "/dev/block/by-name/media")],
+            body: Data(),
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
     }
 
     func msdPartitionDisconnect() async throws {
-        _ = try await request(
-            method: "GET",
+        let response = try await request(
+            method: "POST",
             path: "api/msd/partition_disconnect",
+            body: Data(),
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
     }
 
     func msdPartitionFormat(path: String) async throws {
@@ -870,35 +885,63 @@ extension GLKVMClient {
         )
     }
 
-    func msdRead(image: String, compress: String? = nil) async throws -> Data {
-        var query: [URLQueryItem] = [URLQueryItem(name: "image", value: image)]
-        if let compress {
-            query.append(URLQueryItem(name: "compress", value: compress))
-        }
-        return try await requestData(
-            method: "GET",
-            path: "api/msd/read",
-            query: query
-        )
+    // Large media must not share the control session's short resource timeout or
+    // accumulate the contents of multi-gigabyte images in memory.
+    private func mediaSession() -> URLSession {
+        let config = session.configuration
+        config.timeoutIntervalForRequest = 90
+        config.timeoutIntervalForResource = 24 * 60 * 60
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        return URLSession(configuration: config, delegate: trustDelegate, delegateQueue: nil)
     }
 
-    func msdWrite(image: String, data: Data, prefix: String? = nil, removeIncomplete: Bool? = nil) async throws -> GLKVMMSDWriteResult {
-        var query: [URLQueryItem] = [URLQueryItem(name: "image", value: image)]
-        if let prefix {
-            query.append(URLQueryItem(name: "prefix", value: prefix))
+    private func mediaRequest(_ path: String, image: String, upload: Bool) throws -> URLRequest {
+        var query = [URLQueryItem(name: "image", value: image)]
+        if upload {
+            query += [URLQueryItem(name: "prefix", value: ""), URLQueryItem(name: "remove_incomplete", value: "1")]
         }
-        if let removeIncomplete {
-            query.append(URLQueryItem(name: "remove_incomplete", value: removeIncomplete ? "true" : "false"))
+        let url = try makeURL(path: path, queryItems: query)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 90)
+        if let authToken, !authToken.isEmpty {
+            request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
         }
-        let response = try await request(
-            method: "POST",
-            path: "api/msd/write",
-            query: query,
-            body: data,
-            contentType: "application/octet-stream",
-            responseType: GLKVMResponse<GLKVMMSDWriteResult>.self
-        )
-        return response.result
+        if upload {
+            request.httpMethod = "POST"
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        }
+        return request
+    }
+
+    func uploadMedia(file: URL, name: String, size: Int64,
+                     progress: @escaping @Sendable (Int64) -> Void) async throws {
+        let media = mediaSession()
+        defer { media.invalidateAndCancel() }
+        let request = try mediaRequest("api/msd/write", image: name, upload: true)
+        let (data, response) = try await media.upload(for: request, fromFile: file,
+                                                      delegate: MediaTransferDelegate(progress))
+        try MediaTransferDelegate.check(response)
+        // Some firmware only acknowledges the upload. The caller also checks the
+        // refreshed file listing, including the final size, before reporting success.
+        let result = try JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data)
+        guard result.ok else { throw MediaTransferError.rejected }
+        if case .object(let image) = result.result["image"],
+           case .int(let written) = image["written"], written != size { throw MediaTransferError.incomplete }
+    }
+
+    func downloadMedia(name: String, size: Int64, destination: URL,
+                       progress: @escaping @Sendable (Int64) -> Void) async throws {
+        let media = mediaSession()
+        defer { media.invalidateAndCancel() }
+        let request = try mediaRequest("api/msd/read", image: name, upload: false)
+        let (temp, response) = try await MediaTransferDelegate(progress, maximum: size).download(request, in: media)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try MediaTransferDelegate.check(response)
+        let received = try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let received, received == size else { throw MediaTransferError.incomplete }
+        try Task.checkCancellation()
+        // Never replace a local file, even if it appeared during the transfer.
+        try FileManager.default.moveItem(at: temp, to: destination)
     }
 
     func msdWriteRemote(url: URL, image: String? = nil, prefix: String? = nil, insecure: Bool? = nil, timeout: Double? = nil, removeIncomplete: Bool? = nil) async throws -> [GLKVMMSDWriteResult] {
@@ -950,7 +993,7 @@ extension GLKVMClient {
     }
 
     func msdRemove(image: String) async throws {
-        _ = try await request(
+        let response = try await request(
             method: "POST",
             path: "api/msd/remove",
             query: [URLQueryItem(name: "image", value: image)],
@@ -958,6 +1001,7 @@ extension GLKVMClient {
             contentType: "application/x-www-form-urlencoded",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+        guard response.ok else { throw MediaTransferError.rejected }
     }
 
     func msdReset() async throws {
@@ -970,58 +1014,30 @@ extension GLKVMClient {
 }
 
 extension GLKVMClient {
-    enum AtxPowerAction: String {
-        case on
-        case off
-        case offHard = "off_hard"
-        case resetHard = "reset_hard"
-    }
-
-    enum AtxButton: String {
-        case power
-        case powerLong = "power_long"
-        case reset
-    }
-
-    func getAtxState() async throws -> GLKVMJSONObject {
+    func getAtxState() async throws -> ATXState {
         let response = try await request(
             method: "GET",
             path: "api/atx",
-            responseType: GLKVMResponse<GLKVMJSONObject>.self
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<ATXState>.self
         )
+        guard response.ok else { throw ATXError.rejected }
         return response.result
     }
 
-    func atxPower(_ action: AtxPowerAction, wait: Bool? = nil) async throws {
-        var query: [URLQueryItem] = [URLQueryItem(name: "action", value: action.rawValue)]
-        if let wait {
-            query.append(URLQueryItem(name: "wait", value: wait ? "true" : "false"))
+    // The GL.iNet console sends a single click with the front-panel button name.
+    func performATXAction(_ button: ATXButton) async throws {
+        do {
+            let response = try await request(
+                method: "POST",
+                path: "api/atx/click",
+                query: [URLQueryItem(name: "button", value: button.rawValue)],
+                responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            )
+            guard response.ok else { throw ATXError.rejected }
+        } catch ClientError.httpError(let code, _) {
+            throw ATXError.httpStatus(code)
         }
-        _ = try await request(
-            method: "POST",
-            path: "api/atx/power",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
-    }
-
-    func atxClick(_ button: AtxButton, wait: Bool? = nil) async throws {
-        var query: [URLQueryItem] = [
-            URLQueryItem(name: "button", value: button.rawValue),
-        ]
-        if let wait {
-            query.append(URLQueryItem(name: "wait", value: wait ? "true" : "false"))
-        }
-        _ = try await request(
-            method: "POST",
-            path: "api/atx/click",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
     }
 }
 
@@ -1246,6 +1262,93 @@ extension GLKVMClient {
                 }
             }
             handleClosed(ws)
+        }
+    }
+}
+
+enum MediaTransferError: LocalizedError {
+    case rejected, incomplete
+    var errorDescription: String? {
+        switch self {
+        case .rejected: "The KVM declined the request. Refresh to check the drive."
+        case .incomplete: "The file size could not be verified. Refresh before trying again."
+        }
+    }
+}
+
+final class MediaTransferDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let report: @Sendable (Int64) -> Void
+    private let maximum: Int64?
+    init(_ report: @escaping @Sendable (Int64) -> Void, maximum: Int64? = nil) {
+        self.report = report
+        self.maximum = maximum
+    }
+
+    static func check(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw MediaTransferError.rejected
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) { report(totalBytesSent) }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if let maximum, max(totalBytesExpectedToWrite, totalBytesWritten) > maximum {
+            downloadTask.cancel()
+            return
+        }
+        report(totalBytesWritten)
+    }
+
+    // The async URLSession.download convenience method skips download progress callbacks.
+    // Use a dedicated task delegate and keep the temporary file before its callback returns.
+    private var completion: CheckedContinuation<(URL, URLResponse), Error>?
+    private var saved: Result<URL, Error>?
+
+    func download(_ request: URLRequest, in session: URLSession) async throws -> (URL, URLResponse) {
+        let task = session.downloadTask(with: request)
+        let startLock = NSLock()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                // Cancellation can arrive before the delegate has been installed.
+                startLock.withLock {
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    completion = continuation
+                    task.delegate = self
+                    task.resume()
+                }
+            }
+        } onCancel: { startLock.withLock { task.cancel() } }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        saved = Result {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.moveItem(at: location, to: path)
+            return path
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let continuation = completion else { return }
+        completion = nil
+        do {
+            if let error { throw error }
+            guard let saved, let response = task.response else { throw MediaTransferError.incomplete }
+            continuation.resume(returning: (try saved.get(), response))
+        } catch {
+            if let file = try? saved?.get() { try? FileManager.default.removeItem(at: file) }
+            continuation.resume(throwing: error)
         }
     }
 }

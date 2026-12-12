@@ -31,6 +31,15 @@
 		0100001E /* WebRTCAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001D /* WebRTCAudioDevice.swift */; };
 		0100001F /* WebRTCFactoryBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 02000021 /* WebRTCFactoryBuilder.m */; };
 		01000030 /* RemoteKeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* RemoteKeyboardShortcuts.swift */; };
+		01000031 /* ExclusiveKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ExclusiveKeyboard.swift */; };
+		01000032 /* ATXPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000032 /* ATXPower.swift */; };
+		01000033 /* VirtualMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000033 /* VirtualMedia.swift */; };
+		01000034 /* VirtualMediaPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000034 /* VirtualMediaPanel.swift */; };
+		01000035 /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000035 /* SessionRecovery.swift */; };
+		01000036 /* DisplayProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000036 /* DisplayProfile.swift */; };
+		01000037 /* DisplayProfileChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000037 /* DisplayProfileChooser.swift */; };
+		01000038 /* CaptureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000038 /* CaptureFrame.swift */; };
+		01000039 /* ConnectionNameEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000039 /* ConnectionNameEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -62,6 +71,15 @@
 		02000020 /* WebRTCFactoryBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebRTCFactoryBuilder.h; sourceTree = "<group>"; };
 		02000021 /* WebRTCFactoryBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WebRTCFactoryBuilder.m; sourceTree = "<group>"; };
 		02000030 /* RemoteKeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeyboardShortcuts.swift; sourceTree = "<group>"; };
+		02000031 /* ExclusiveKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusiveKeyboard.swift; sourceTree = "<group>"; };
+		02000032 /* ATXPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATXPower.swift; sourceTree = "<group>"; };
+		02000033 /* VirtualMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMedia.swift; sourceTree = "<group>"; };
+		02000034 /* VirtualMediaPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMediaPanel.swift; sourceTree = "<group>"; };
+		02000035 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
+		02000036 /* DisplayProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfile.swift; sourceTree = "<group>"; };
+		02000037 /* DisplayProfileChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfileChooser.swift; sourceTree = "<group>"; };
+		02000038 /* CaptureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFrame.swift; sourceTree = "<group>"; };
+		02000039 /* ConnectionNameEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNameEditor.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -107,6 +125,15 @@
 				0200001F /* Overlook-Bridging-Header.h */,
 				02000007 /* InputManager.swift */,
 				02000030 /* RemoteKeyboardShortcuts.swift */,
+				02000031 /* ExclusiveKeyboard.swift */,
+				02000032 /* ATXPower.swift */,
+				02000033 /* VirtualMedia.swift */,
+				02000034 /* VirtualMediaPanel.swift */,
+				02000035 /* SessionRecovery.swift */,
+				02000036 /* DisplayProfile.swift */,
+				02000037 /* DisplayProfileChooser.swift */,
+				02000038 /* CaptureFrame.swift */,
+				02000039 /* ConnectionNameEditor.swift */,
 				02000008 /* OCRManager.swift */,
 				02000009 /* KVMDeviceManager.swift */,
 				02000012 /* HardwareControlManager.swift */,
@@ -220,6 +247,15 @@
 				0100001F /* WebRTCFactoryBuilder.m in Sources */,
 				01000007 /* InputManager.swift in Sources */,
 				01000030 /* RemoteKeyboardShortcuts.swift in Sources */,
+				01000031 /* ExclusiveKeyboard.swift in Sources */,
+				01000032 /* ATXPower.swift in Sources */,
+				01000033 /* VirtualMedia.swift in Sources */,
+				01000034 /* VirtualMediaPanel.swift in Sources */,
+				01000035 /* SessionRecovery.swift in Sources */,
+				01000036 /* DisplayProfile.swift in Sources */,
+				01000037 /* DisplayProfileChooser.swift in Sources */,
+				01000038 /* CaptureFrame.swift in Sources */,
+				01000039 /* ConnectionNameEditor.swift in Sources */,
 				01000008 /* OCRManager.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
 				01000012 /* HardwareControlManager.swift in Sources */,

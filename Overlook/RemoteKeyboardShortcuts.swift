@@ -7,6 +7,7 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
     case insert
     case ctrlAltDelete
     case paste
+    case copyScreenText
 
     var id: String { rawValue }
 
@@ -14,7 +15,8 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
         switch self {
         case .insert: return "Insert"
         case .ctrlAltDelete: return "Ctrl+Alt+Delete"
-        case .paste: return "Paste clipboard as text"
+        case .paste: return "Type Mac Clipboard on Remote"
+        case .copyScreenText: return "Copy Screen Text to Mac…"
         }
     }
 
@@ -22,12 +24,14 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
     /// combination that already reaches the remote (such as ⌘= for zoom) is taken away.
     var defaultShortcut: RemoteKeyboardShortcut? {
         switch self {
-        case .insert, .ctrlAltDelete:
+        case .insert, .ctrlAltDelete, .copyScreenText:
             return nil
         case .paste:
-            return RemoteKeyboardShortcut(keyCode: UInt16(kVK_ANSI_V), modifiers: [.command])
+            return RemoteKeyboardShortcut(keyCode: UInt16(kVK_ANSI_V), modifiers: [.command, .shift])
         }
     }
+
+    var isClipboardAction: Bool { self == .paste || self == .copyScreenText }
 
     /// HID key names pressed in this order and released in reverse. Empty for paste, which
     /// types the clipboard through the device's text API instead.
@@ -35,7 +39,7 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
         switch self {
         case .insert: return ["Insert"]
         case .ctrlAltDelete: return ["ControlLeft", "AltLeft", "Delete"]
-        case .paste: return []
+        case .paste, .copyScreenText: return []
         }
     }
 }
@@ -159,29 +163,45 @@ struct RemoteKeyboardShortcut: Codable, Hashable {
     }
 }
 
-/// The shortcut of every remote keyboard action, shared by all devices and stored in
-/// UserDefaults. A missing entry uses the default; `nil` means the action is disabled.
+/// Standard key actions are shared. Clipboard actions belong to a saved host and port.
 struct RemoteKeyboardShortcuts: Equatable {
-    private static let defaultsKey = "overlook.remoteKeyboardShortcuts"
-
+    private static let globalKey = "overlook.remoteKeyboardShortcuts"
+    private static let connectionPrefix = "overlook.clipboard.connection.v1."
+    private typealias Stored = [String: RemoteKeyboardShortcut?]
     private var overrides: [RemoteKeyboardAction: RemoteKeyboardShortcut?] = [:]
 
+    static func connectionKey(_ address: String) -> String { connectionPrefix + address.lowercased() }
+
     subscript(action: RemoteKeyboardAction) -> RemoteKeyboardShortcut? {
-        if let override = overrides[action] {
-            return override
-        }
+        if let override = overrides[action] { return override }
         return action.defaultShortcut
     }
 
     func action(forKeyCode keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> RemoteKeyboardAction? {
-        RemoteKeyboardAction.allCases.first { self[$0]?.matches(keyCode: keyCode, modifiers: modifiers) == true }
+        RemoteKeyboardAction.allCases.first {
+            // AppKit sets Function on arrows and function keys even when Fn is not pressed.
+            (!$0.isClipboardAction || !modifiers.contains(.function) || Self.isFunctionKey(keyCode)) &&
+                self[$0]?.matches(keyCode: keyCode, modifiers: modifiers) == true
+        }
     }
 
-    /// Returns why `shortcut` cannot be used for `action`, or `nil` if it can.
+    private static func isFunctionKey(_ code: UInt16) -> Bool {
+        switch Int(code) {
+        case kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9,
+             kVK_F10, kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17,
+             kVK_F18, kVK_F19, kVK_F20, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+             kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_ForwardDelete, kVK_Help: return true
+        default: return false
+        }
+    }
+
     func validationError(for shortcut: RemoteKeyboardShortcut, action: RemoteKeyboardAction) -> String? {
         let modifiers = shortcut.modifiers
         if modifiers.intersection([.command, .control, .option]).isEmpty {
             return "Use Command, Control or Option in the shortcut."
+        }
+        if !action.isClipboardAction, shortcut == RemoteKeyboardAction.paste.defaultShortcut {
+            return "\(shortcut.displayString) is the default Mac clipboard shortcut for new connections."
         }
         if let reason = Self.reservedReason(for: shortcut) {
             return "\(shortcut.displayString) is reserved \(reason)."
@@ -192,64 +212,71 @@ struct RemoteKeyboardShortcuts: Equatable {
         return nil
     }
 
-    /// Shortcuts that Overlook already uses itself.
     private static func reservedReason(for shortcut: RemoteKeyboardShortcut) -> String? {
         let keyCode = Int(shortcut.keyCode)
         let modifiers = shortcut.modifiers
-        if modifiers == [.command] {
-            switch keyCode {
-            case kVK_ANSI_C: return "for OCR mode"
-            case kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_Comma, kVK_ANSI_H, kVK_ANSI_M: return "by the app"
-            default: break
+        if [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X].contains(keyCode),
+           modifiers == .command || modifiers == .control || modifiers == [.control, .shift] {
+            return "for the remote clipboard"
+        }
+        if keyCode == kVK_ANSI_V, modifiers == [.control, .command] { return "for remote clipboard history" }
+        if keyCode == kVK_Escape { return "for Escape or returning control to this Mac" }
+        if modifiers == .command, [kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_Comma, kVK_ANSI_H, kVK_ANSI_M].contains(keyCode) {
+            return "by the app"
+        }
+        if modifiers == [.command, .control], keyCode == kVK_ANSI_C { return "for clean view" }
+        if modifiers == [.command, .shift] {
+            if keyCode == kVK_ANSI_M || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
+                return "for view-only mode"
             }
-        }
-        if modifiers == [.command, .control], keyCode == kVK_ANSI_C {
-            return "for clean view"
-        }
-        // The view-only intercept matches ⌘⇧M by character, so also reserve the key that
-        // types M on the current layout.
-        if modifiers == [.command, .shift],
-           keyCode == kVK_ANSI_M || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
-            return "for view-only mode"
-        }
-        // The menu bar agent reacts to these whenever Command and Shift are held.
-        if modifiers.isSuperset(of: [.command, .shift]),
-           [kVK_ANSI_V, kVK_ANSI_O, kVK_ANSI_R].contains(keyCode) {
-            return "as a global menu bar shortcut"
+            if keyCode == kVK_ANSI_R { return "for scanning devices" }
         }
         return nil
     }
 
-    mutating func set(_ shortcut: RemoteKeyboardShortcut?, for action: RemoteKeyboardAction) {
-        if shortcut == action.defaultShortcut {
-            overrides[action] = nil
-        } else {
-            overrides[action] = .some(shortcut)
-        }
+    private static func stored(_ key: String, in defaults: UserDefaults) -> Stored {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode(Stored.self, from: data)) ?? [:]
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> RemoteKeyboardShortcuts {
-        var result = RemoteKeyboardShortcuts()
-        guard let data = defaults.data(forKey: defaultsKey),
-              let stored = try? JSONDecoder().decode([String: RemoteKeyboardShortcut?].self, from: data) else {
-            return result
-        }
-        for (key, shortcut) in stored {
-            guard let action = RemoteKeyboardAction(rawValue: key) else { continue }
+    static func load(for connection: String? = nil, from defaults: UserDefaults = .standard) -> Self {
+        let global = stored(globalKey, in: defaults)
+        let local = connection.map { stored(connectionKey($0), in: defaults) } ?? [:]
+        var result = Self()
+        for action in RemoteKeyboardAction.allCases {
+            // Preserve explicit disabled or customized legacy paste bindings when compatible.
+            // Legacy plain Command-V gives way to native remote paste in both capture modes.
+            let entry = action.isClipboardAction ? local[action.rawValue] ?? global[action.rawValue] : global[action.rawValue]
+            guard let shortcut = entry else { continue }
+            if let shortcut, result.validationError(for: shortcut, action: action) != nil { continue }
             result.overrides[action] = .some(shortcut)
         }
         return result
     }
 
-    func save(to defaults: UserDefaults = .standard) {
-        var stored: [String: RemoteKeyboardShortcut?] = [:]
-        for (action, shortcut) in overrides {
-            stored[action.rawValue] = .some(shortcut)
+    static func save(_ shortcut: RemoteKeyboardShortcut?, for action: RemoteKeyboardAction, connection: String?,
+                     in defaults: UserDefaults = .standard) -> String? {
+        let current = load(for: connection, from: defaults)
+        if let shortcut, let error = current.validationError(for: shortcut, action: action) { return error }
+        let key: String
+        if action.isClipboardAction {
+            guard let connection else { return "Select a connection to set its clipboard shortcuts." }
+            key = connectionKey(connection)
+        } else {
+            // Global key actions must also be distinct from transfers saved on other devices.
+            if let shortcut {
+                if let error = load(from: defaults).validationError(for: shortcut, action: action) { return error }
+                for name in defaults.dictionaryRepresentation().keys where name.hasPrefix(connectionPrefix) {
+                    let bindings = load(for: String(name.dropFirst(connectionPrefix.count)), from: defaults)
+                    if let error = bindings.validationError(for: shortcut, action: action) { return error }
+                }
+            }
+            key = globalKey
         }
-        if stored.isEmpty {
-            defaults.removeObject(forKey: Self.defaultsKey)
-        } else if let data = try? JSONEncoder().encode(stored) {
-            defaults.set(data, forKey: Self.defaultsKey)
-        }
+        var values = stored(key, in: defaults)
+        values[action.rawValue] = .some(shortcut)
+        guard let data = try? JSONEncoder().encode(values) else { return "Could not save this shortcut." }
+        defaults.set(data, forKey: key)
+        return nil
     }
 }

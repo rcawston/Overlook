@@ -8,6 +8,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private var menu: NSMenu?
     private var popover: NSPopover?
     private var monitoringWindow: NSWindow?
+    private var shortcutMonitor: Any?
 
     private let kvmDeviceManager: KVMDeviceManager
     private let webRTCManager: WebRTCManager
@@ -36,7 +37,13 @@ class MenuBarAgent: NSObject, ObservableObject {
     func setup() {
         createStatusItem()
         createMenu()
-        setupKeyboardShortcuts()
+        // Exclusive mode only observes shortcuts during a deliberate, focused grab.
+        inputManager.$usesExclusiveKeyboard
+            .removeDuplicates()
+            .sink { [weak self] exclusive in
+                self?.setGlobalShortcutsEnabled(!exclusive)
+            }
+            .store(in: &cancellables)
 
         inputManager.setup(with: webRTCManager)
         bindManagers()
@@ -46,7 +53,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         availableDevices = kvmDeviceManager.availableDevices
         currentDevice = kvmDeviceManager.connectedDevice
         isConnected = (kvmDeviceManager.connectedDevice != nil)
-        updateStatusIcon()
+        updateStatusLabel()
         updateDeviceMenu()
 
         kvmDeviceManager.$availableDevices
@@ -65,13 +72,20 @@ class MenuBarAgent: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
+        kvmDeviceManager.$automaticConnectionAddress
+            .dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateDeviceMenu() }
+            }
+            .store(in: &cancellables)
+
         kvmDeviceManager.$connectedDevice
             .sink { [weak self] device in
                 guard let self else { return }
                 self.currentDevice = device
                 self.isConnected = (device != nil)
-                self.inputManager.setPasteKeymap(device?.pasteKeymap)
-                self.updateStatusIcon()
+                self.inputManager.setKeyboardDevice(device)
+                self.updateStatusLabel()
                 self.updateStatusMenuItem()
                 self.updateDeviceMenu()
             }
@@ -82,13 +96,16 @@ class MenuBarAgent: NSObject, ObservableObject {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         
         if let button = statusItem?.button {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook")
+            // Let the menu bar choose the foreground for its own background and highlight.
+            let icon = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook")
+            icon?.isTemplate = true
+            button.image = icon
             button.action = #selector(statusItemClicked)
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         
-        updateStatusIcon()
+        updateStatusLabel()
     }
     
     private func createMenu() {
@@ -100,7 +117,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         menu?.addItem(NSMenuItem.separator())
         
         // Device section
-        let deviceItem = NSMenuItem(title: "Devices", action: nil, keyEquivalent: "")
+        let deviceItem = NSMenuItem(title: "Connections", action: nil, keyEquivalent: "")
         deviceItem.submenu = createDeviceMenu()
         menu?.addItem(deviceItem)
         
@@ -120,7 +137,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         menu?.addItem(NSMenuItem.separator())
         
         // Quick actions
-        let connectItem = NSMenuItem(title: "Quick Connect", action: #selector(showQuickConnect), keyEquivalent: "k")
+        let connectItem = NSMenuItem(title: "Manual Connect…", action: #selector(showQuickConnect), keyEquivalent: "k")
         connectItem.target = self
         menu?.addItem(connectItem)
         
@@ -130,16 +147,15 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         menu?.addItem(NSMenuItem.separator())
         
-        // OCR toggle
-        let ocrItem = NSMenuItem(title: "Enable OCR", action: #selector(toggleOCR), keyEquivalent: "o")
+        // Screen text selection belongs to the viewer brought to the front.
+        let ocrItem = NSMenuItem(title: RemoteKeyboardAction.copyScreenText.title, action: #selector(copyScreenText), keyEquivalent: "")
         ocrItem.target = self
-        ocrItem.tag = 200
         menu?.addItem(ocrItem)
         
         menu?.addItem(NSMenuItem.separator())
         
         // Preferences
-        let prefsItem = NSMenuItem(title: "Preferences...", action: #selector(showPreferences), keyEquivalent: ",")
+        let prefsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         prefsItem.target = self
         menu?.addItem(prefsItem)
         
@@ -164,7 +180,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     private func updateDeviceMenu() {
-        guard let deviceMenuItem = menu?.items.first(where: { $0.title == "Devices" }),
+        guard let deviceMenuItem = menu?.items.first(where: { $0.title == "Connections" }),
               let deviceMenu = deviceMenuItem.submenu else { return }
         
         deviceMenu.removeAllItems()
@@ -175,9 +191,10 @@ class MenuBarAgent: NSObject, ObservableObject {
             deviceMenu.addItem(noDevicesItem)
         } else {
             for device in availableDevices {
-                let deviceItem = NSMenuItem(title: device.name, action: #selector(connectToDevice(_:)), keyEquivalent: "")
+                let deviceItem = NSMenuItem(title: device.displayName, action: #selector(connectToDevice(_:)), keyEquivalent: "")
                 deviceItem.target = self
                 deviceItem.representedObject = device
+                deviceItem.toolTip = device.connectionString
                 
                 if currentDevice?.host == device.host, currentDevice?.port == device.port {
                     deviceItem.state = .on
@@ -189,15 +206,30 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         deviceMenu.addItem(NSMenuItem.separator())
 
-        // Forget saved devices
         let savedDevices = availableDevices.filter { $0.id.hasPrefix("saved-") }
+        let startupItem = NSMenuItem(title: "Connect on Launch", action: nil, keyEquivalent: "")
+        let startupMenu = NSMenu()
+        let startupDevice = savedDevices.first { kvmDeviceManager.automaticallyConnects(to: $0) }
+        let choices: [KVMDevice?] = [nil] + savedDevices.map(Optional.some)
+        for device in choices {
+            let item = NSMenuItem(title: device?.displayName ?? "None", action: #selector(chooseStartupDevice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = device
+            item.toolTip = device?.connectionString
+            item.state = device?.id == startupDevice?.id ? .on : .off
+            startupMenu.addItem(item)
+        }
+        startupItem.submenu = startupMenu
+        deviceMenu.addItem(startupItem)
+
+        // Forget saved devices
         let forgetItem = NSMenuItem(title: "Forget Saved Device", action: nil, keyEquivalent: "")
         let forgetMenu = NSMenu()
         if savedDevices.isEmpty {
             forgetMenu.addItem(NSMenuItem(title: "No saved devices", action: nil, keyEquivalent: ""))
         } else {
             for device in savedDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(forgetDevice(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(forgetDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 forgetMenu.addItem(item)
@@ -214,7 +246,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             forgetPasswordMenu.addItem(NSMenuItem(title: "No saved passwords", action: nil, keyEquivalent: ""))
         } else {
             for device in passwordDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(forgetSavedPassword(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(forgetSavedPassword(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 forgetPasswordMenu.addItem(item)
@@ -231,7 +263,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             removeMenu.addItem(NSMenuItem(title: "No manual devices", action: nil, keyEquivalent: ""))
         } else {
             for device in manualDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(removeManualDevice(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(removeManualDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 removeMenu.addItem(item)
@@ -242,7 +274,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         deviceMenu.addItem(NSMenuItem.separator())
         
-        let addDeviceItem = NSMenuItem(title: "Add Manual Device...", action: #selector(showAddDevice), keyEquivalent: "")
+        let addDeviceItem = NSMenuItem(title: "Add Device…", action: #selector(showAddDevice), keyEquivalent: "")
         addDeviceItem.target = self
         deviceMenu.addItem(addDeviceItem)
     }
@@ -263,14 +295,14 @@ class MenuBarAgent: NSObject, ObservableObject {
 
     private func updateStatusMenuItem() {
         if let statusItem = menu?.items.first(where: { $0.tag == 100 }) {
-            if let device = kvmDeviceManager.connectedDevice {
-                statusItem.title = "Connected to \(device.name)"
+            if let device = currentDevice {
+                statusItem.title = "Connected to \(device.displayName)"
             } else {
                 statusItem.title = "Status: Disconnected"
             }
         }
         if let disconnectItem = menu?.items.first(where: { $0.tag == 101 }) {
-            disconnectItem.isEnabled = (kvmDeviceManager.connectedDevice != nil)
+            disconnectItem.isEnabled = (currentDevice != nil)
         }
     }
 
@@ -326,12 +358,14 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         if popover == nil {
             popover = NSPopover()
-            popover?.contentSize = NSSize(width: 300, height: 400)
+            popover?.contentSize = NSSize(width: 362, height: 326)
             popover?.behavior = .transient
             popover?.contentViewController = NSHostingController(
                 rootView: MenuBarView(
                     kvmDeviceManager: kvmDeviceManager,
-                    onShowWindow: { [weak self] in self?.showMainWindow() },
+                    onShowWindow: { [weak self] in self?.closePopover(); self?.showMainWindow() },
+                    onSettings: { [weak self] in self?.showSettings() },
+                    onAddDevice: { [weak self] in self?.showAddDevice() },
                     onScan: { [weak self] in self?.kvmDeviceManager.scanForDevices() },
                     onConnect: { [weak self] device in
                         guard let self else { return }
@@ -343,7 +377,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                     },
                     onForget: { [weak self] device in
                         guard let self else { return }
-                        self.kvmDeviceManager.forgetDevice(device)
+                        self.confirmForget(device)
                     }
                 )
             )
@@ -362,7 +396,13 @@ class MenuBarAgent: NSObject, ObservableObject {
         Task { await connectSession(to: device) }
     }
 
+    @objc private func chooseStartupDevice(_ sender: NSMenuItem) {
+        kvmDeviceManager.setAutomaticConnection(to: sender.representedObject as? KVMDevice)
+    }
+
     private func connectSession(to device: KVMDevice, password: String? = nil) async {
+        guard kvmDeviceManager.beginConnectionAttempt() else { return }
+        defer { kvmDeviceManager.endConnectionAttempt() }
         showMainWindow()
 
         var password = password
@@ -432,7 +472,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     private func disconnectSession() {
-        webRTCManager.disconnect()
+        webRTCManager.disconnect(endingSession: true)
 
         let client = kvmDeviceManager.glkvmClient
         Task {
@@ -447,6 +487,13 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     @objc private func showQuickConnect() {
+        closePopover()
+        showMainWindow()
+        if NSApp.keyWindow?.contentView != nil {
+            NotificationCenter.default.post(name: .overlookManualConnect, object: nil)
+            return
+        }
+        // Keep Quick Connect available from the menu bar if the viewer was closed.
         let alert = NSAlert()
         alert.messageText = "Quick Connect"
         alert.informativeText = "Enter the IP/host and port of your KVM device"
@@ -455,48 +502,37 @@ class MenuBarAgent: NSObject, ObservableObject {
         alert.addButton(withTitle: "Cancel")
 
         let view = NSView()
-        view.frame = NSRect(x: 0, y: 0, width: 260, height: 86)
+        view.frame = NSRect(x: 0, y: 0, width: 260, height: 112)
 
-        let hostField = NSTextField(frame: NSRect(x: 0, y: 56, width: 260, height: 22))
+        let hostField = NSTextField(frame: NSRect(x: 0, y: 84, width: 260, height: 22))
         hostField.placeholderString = "Host or IP (optionally host:port)"
 
-        let portField = NSTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
+        let portField = NSTextField(frame: NSRect(x: 0, y: 56, width: 260, height: 22))
         portField.placeholderString = "Port"
         portField.stringValue = "443"
         portField.integerValue = 443
+
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
+        nameField.placeholderString = "Connection name (optional)"
+        nameField.setAccessibilityLabel("Connection name")
 
         let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
         passwordField.placeholderString = "Password (optional)"
 
         view.addSubview(hostField)
         view.addSubview(portField)
+        view.addSubview(nameField)
         view.addSubview(passwordField)
         alert.accessoryView = view
 
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return }
 
-        let raw = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
-
-        var host = raw
-        var portString = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let schemeRange = host.range(of: "://") {
-            host = String(host[schemeRange.upperBound...])
+        guard let address = KVMAddress(hostField.stringValue, port: portField.stringValue) else {
+            showError(title: "Invalid address", message: "Enter a host and a port between 1 and 65535.")
+            return
         }
-
-        if let colonIndex = host.lastIndex(of: ":") {
-            let maybeHost = String(host[..<colonIndex])
-            let maybePort = String(host[host.index(after: colonIndex)...])
-            if !maybeHost.isEmpty, !maybePort.isEmpty {
-                host = maybeHost
-                portString = maybePort
-            }
-        }
-
-        let port = Int(portString) ?? 443
-        let device = kvmDeviceManager.addManualDevice(host: host, port: port, type: .glinetComet)
+        let device = kvmDeviceManager.addManualDevice(host: address.host, port: address.port, type: .glinetComet, customName: nameField.stringValue)
         let password = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
@@ -508,54 +544,64 @@ class MenuBarAgent: NSObject, ObservableObject {
         kvmDeviceManager.scanForDevices()
     }
     
-    @objc private func toggleOCR() {
-        NotificationCenter.default.post(name: .overlookToggleCopyMode, object: nil)
-        
-        // Update menu item
-        if let ocrItem = menu?.items.first(where: { $0.tag == 200 }) {
-            ocrItem.title = ocrItem.title.contains("Enable") ? "Disable OCR" : "Enable OCR"
+    @objc private func copyScreenText() {
+        guard isConnected else { return }
+        showMainWindow()
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow else { return }
+            NotificationCenter.default.post(name: .overlookSelectTextToCopy, object: window)
         }
     }
     
-    @objc private func showPreferences() {
+    @objc private func showSettings() {
+        closePopover()
         showMainWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .overlookOpenSettings, object: nil)
+        }
     }
     
     @objc private func showAddDevice() {
-        // Show add device dialog
+        closePopover()
+        showMainWindow()
+        if NSApp.keyWindow?.contentView != nil {
+            NotificationCenter.default.post(name: .overlookManualConnect, object: true)
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = "Add Manual Device"
+        alert.messageText = "Add Device"
         alert.informativeText = "Enter the IP address and port of your KVM device"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Add")
         alert.addButton(withTitle: "Cancel")
         
-        // Add text fields for IP and port
         let view = NSView()
-        view.frame = NSRect(x: 0, y: 0, width: 200, height: 60)
+        view.frame = NSRect(x: 0, y: 0, width: 260, height: 84)
         
-        let ipField = NSTextField(frame: NSRect(x: 0, y: 30, width: 200, height: 20))
+        let ipField = NSTextField(frame: NSRect(x: 0, y: 56, width: 260, height: 22))
         ipField.placeholderString = "IP Address"
         ipField.stringValue = ""
         
-        let portField = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 20))
+        let portField = NSTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
         portField.placeholderString = "Port"
-        portField.stringValue = "8443"
-        portField.integerValue = 8443
+        portField.stringValue = "443"
         
         view.addSubview(ipField)
         view.addSubview(portField)
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        nameField.placeholderString = "Connection name (optional)"
+        nameField.setAccessibilityLabel("Connection name")
+        view.addSubview(nameField)
         
         alert.accessoryView = view
         
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
-            let ip = ipField.stringValue
-            let port = portField.integerValue
-            
-            if !ip.isEmpty && port > 0 {
-                _ = kvmDeviceManager.addManualDevice(host: ip, port: port, type: .glinetComet)
+            guard let address = KVMAddress(ipField.stringValue, port: portField.stringValue) else {
+                showError(title: "Invalid address", message: "Enter a host and a port between 1 and 65535.")
+                return
             }
+            kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: nameField.stringValue)
         }
     }
 
@@ -565,12 +611,30 @@ class MenuBarAgent: NSObject, ObservableObject {
             showError(title: "Cannot forget", message: "Disconnect before forgetting this device.")
             return
         }
-        kvmDeviceManager.forgetDevice(device)
+        confirmForget(device)
+    }
+
+    private func confirmForget(_ device: KVMDevice, passwordOnly: Bool = false) {
+        closePopover()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = passwordOnly ? "Forget saved password?" : "Forget this device?"
+        alert.informativeText = passwordOnly
+            ? "Remove the password for \(device.displayName) from Keychain?"
+            : "Remove \(device.displayName), its saved sign-in information and certificate from this Mac?"
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: passwordOnly ? "Forget Password" : "Forget Device").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        if passwordOnly {
+            kvmDeviceManager.forgetSavedPassword(for: device)
+        } else if kvmDeviceManager.connectedDevice?.connectionString != device.connectionString {
+            kvmDeviceManager.forgetDevice(device)
+        }
     }
 
     @objc private func forgetSavedPassword(_ sender: NSMenuItem) {
         guard let device = sender.representedObject as? KVMDevice else { return }
-        kvmDeviceManager.forgetSavedPassword(for: device)
+        confirmForget(device, passwordOnly: true)
     }
 
     @objc private func removeManualDevice(_ sender: NSMenuItem) {
@@ -590,38 +654,30 @@ class MenuBarAgent: NSObject, ObservableObject {
         NSApplication.shared.terminate(nil)
     }
     
-    private func updateStatusIcon() {
+    private func updateStatusLabel() {
         guard let button = statusItem?.button else { return }
         
-        if isConnected {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Connected")
-            button.contentTintColor = .systemGreen
-        } else {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Disconnected")
-            button.contentTintColor = .labelColor
-        }
+        let label = isConnected ? "Overlook — Connected" : "Overlook — Disconnected"
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
     }
     
-    private func setupKeyboardShortcuts() {
-        // Global keyboard shortcuts for quick actions
-        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+    private func setGlobalShortcutsEnabled(_ enabled: Bool) {
+        if let shortcutMonitor {
+            NSEvent.removeMonitor(shortcutMonitor)
+            self.shortcutMonitor = nil
+        }
+        guard enabled else { return }
+        shortcutMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.handleGlobalKeyEvent(event)
         }
     }
     
     private func handleGlobalKeyEvent(_ event: NSEvent) {
-        guard event.modifierFlags.contains([.command, .shift]) else { return }
-        
-        switch event.keyCode {
-        case 9: // V key - Quick connect
-            showQuickConnect()
-        case 31: // O key - Toggle OCR
-            toggleOCR()
-        case 15: // R key - Scan devices
-            scanForDevices()
-        default:
-            break
-        }
+        guard !event.isARepeat, event.keyCode == 15,
+              event.modifierFlags.intersection([.command, .shift, .control, .option, .function]) == [.command, .shift]
+        else { return }
+        scanForDevices()
     }
     
     func updateConnectionStatus(_ connected: Bool, device: KVMDevice?) {
@@ -629,11 +685,11 @@ class MenuBarAgent: NSObject, ObservableObject {
         currentDevice = device
         
         Task { @MainActor in
-            updateStatusIcon()
+            updateStatusLabel()
             
             if let statusItem = menu?.items.first(where: { $0.tag == 100 }) {
                 if connected, let device = device {
-                    statusItem.title = "Connected to \(device.name)"
+                    statusItem.title = "Connected to \(device.displayName)"
                 } else {
                     statusItem.title = "Status: Disconnected"
                 }
@@ -652,6 +708,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
     
     func cleanup() {
+        setGlobalShortcutsEnabled(false)
+        inputManager.releaseExclusiveControl()
         statusItem = nil
         menu = nil
         popover = nil
@@ -665,6 +723,8 @@ struct MenuBarView: View {
     @ObservedObject var kvmDeviceManager: KVMDeviceManager
 
     let onShowWindow: () -> Void
+    let onSettings: () -> Void
+    let onAddDevice: () -> Void
     let onScan: () -> Void
     let onConnect: (KVMDevice) -> Void
     let onDisconnect: () -> Void
@@ -672,30 +732,30 @@ struct MenuBarView: View {
     
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                Image(systemName: "display.2")
-                    .font(.title2)
-                Text("Overlook")
-                    .font(.headline)
-                Spacer()
-                Button("Show") {
-                    onShowWindow()
+            HStack(spacing: 10) {
+                Image(systemName: "display.2").font(.title2).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Overlook").font(.headline)
+                    Text(kvmDeviceManager.connectedDevice == nil ? "Disconnected" : "Connected")
+                        .foregroundStyle(.secondary).font(.callout)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Spacer()
+                Button("Open Overlook", action: onShowWindow).controlSize(.small)
+                Button(action: onSettings) { Image(systemName: "gearshape") }
+                    .buttonStyle(.borderless).accessibilityLabel("Settings").help("Settings")
             }
-            .padding()
-            
+            .padding(14)
             Divider()
-            
-            // Device list
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if kvmDeviceManager.availableDevices.isEmpty {
-                        Text("No devices found")
-                            .foregroundColor(.secondary)
-                            .padding()
+                        VStack(spacing: 8) {
+                            Image(systemName: "display.2").font(.largeTitle).foregroundStyle(.secondary)
+                            Text(kvmDeviceManager.isScanning ? "Scanning…" : "No devices available").font(.headline)
+                            Text("Scan the network or enter an address below.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 140)
                     } else {
                         ForEach(kvmDeviceManager.availableDevices) { device in
                             MenuBarDeviceRow(
@@ -722,23 +782,17 @@ struct MenuBarView: View {
             
             Divider()
             
-            // Actions
-            HStack {
-                Button("Scan") {
-                    onScan()
-                }
-                .buttonStyle(.bordered)
-                
+            HStack(spacing: 10) {
+                Button(kvmDeviceManager.isScanning ? "Scanning…" : "Scan", action: onScan)
+                    .disabled(kvmDeviceManager.isScanning)
+                Button(action: onAddDevice) { Label("Add Device…", systemImage: "plus") }
                 Spacer()
-                
-                Button("Quit") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .buttonStyle(.borderedProminent)
+                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.borderless)
             }
-            .padding()
+            .padding(14)
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 362, height: 326)
+        .environmentObject(kvmDeviceManager)
     }
 }
 
@@ -752,13 +806,24 @@ struct MenuBarDeviceRow: View {
     let onRemoveManual: () -> Void
     
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            connectionRow
+            AutomaticConnectionToggle(device: device)
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var connectionRow: some View {
         HStack {
             VStack(alignment: .leading) {
-                Text(device.name)
-                    .font(.subheadline)
+                Text(device.displayName)
+                    .lineLimit(1).truncationMode(.middle).help(device.displayName)
+                    .font(.body)
                     .fontWeight(.medium)
                 
                 Text(device.connectionString)
+                    .lineLimit(1).truncationMode(.middle).help(device.connectionString)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -772,6 +837,7 @@ struct MenuBarDeviceRow: View {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Forget saved device")
                 .help("Forget saved device")
                 .disabled(isConnected)
             } else if device.id.hasPrefix("manual-") {
@@ -795,9 +861,5 @@ struct MenuBarDeviceRow: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 4)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(6)
     }
 }

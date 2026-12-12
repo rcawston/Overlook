@@ -18,6 +18,7 @@ struct VideoSurfaceView: View {
 
     /// A Reconnect is in progress that the WebRTC manager does not know about yet.
     let isReconnecting: Bool
+    let recoveryMessage: String?
 
     /// When true, no input reaches the remote and dragging the video moves the window.
     let isViewOnly: Bool
@@ -27,6 +28,8 @@ struct VideoSurfaceView: View {
     @State private var ocrDragStart: CGPoint?
     @State private var ocrDragCurrent: CGPoint?
     @State private var ocrRegionsTask: Task<Void, Never>?
+    @State private var selectionTask: Task<Void, Never>?
+    @State private var selectionMessage: String?
 
     private var ocrSelectionRect: CGRect? {
         guard let start = ocrDragStart, let current = ocrDragCurrent else { return nil }
@@ -59,6 +62,13 @@ struct VideoSurfaceView: View {
                         },
                         onMouseButton: { button, isDown, pointInView in
                             guard !isOCRModeEnabled, !isViewOnly else { return }
+                            if inputManager.usesExclusiveKeyboard && !inputManager.hasExclusiveControl {
+                                if button == .left, isDown, !isReconnecting,
+                                   let window = NSApp.currentEvent?.window {
+                                    inputManager.grabVideoInput(in: window)
+                                }
+                                return
+                            }
                             inputManager.handleVideoMouseButton(
                                 button: button,
                                 isDown: isDown,
@@ -73,7 +83,7 @@ struct VideoSurfaceView: View {
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                } else if let failure = webRTCManager.connectFailureMessage {
+                } else if let failure = webRTCManager.connectFailureMessage, recoveryMessage == nil {
                     VStack(spacing: 10) {
                         Text("Video Connection Failed")
                             .font(.headline)
@@ -139,12 +149,27 @@ struct VideoSurfaceView: View {
                                     ocrDragCurrent = nil
                                 }
                         )
+                    HStack(spacing: 10) {
+                        Label(selectionMessage ?? "Drag over text to copy", systemImage: "text.viewfinder")
+                        Button("Cancel") { isOCRModeEnabled = false }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .font(.callout).padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+
+                if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
+                   webRTCManager.isConnected, !webRTCManager.isStreamStalled,
+                   !inputManager.isGLKVMWebSocketLost, !isReconnecting {
+                    keyboardCaptureIndicator
                 }
 
                 let isConnecting = webRTCManager.isConnecting || isReconnecting
-                if isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
+                if recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
                     VStack(spacing: 10) {
-                        Text(isConnecting ? "Connecting…" : "Connection Lost")
+                        Text(recoveryMessage ?? (isConnecting ? "Connecting…" : "Connection Lost"))
                             .font(.headline)
 
                         if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
@@ -169,7 +194,7 @@ struct VideoSurfaceView: View {
                             onReconnect()
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(isConnecting)
+                        .disabled(isReconnecting || (webRTCManager.isConnecting && recoveryMessage == nil))
                     }
                     .padding(14)
                     .background(.ultraThinMaterial)
@@ -185,13 +210,51 @@ struct VideoSurfaceView: View {
         .onAppear {
             setOCRMode(isOCRModeEnabled)
         }
+        .onChange(of: isReconnecting) { _, reconnecting in
+            if reconnecting { inputManager.releaseExclusiveControl() }
+        }
         .onDisappear {
+            inputManager.releaseExclusiveControl()
             ocrRegionsTask?.cancel()
+            selectionTask?.cancel()
             ocrRegionsTask = nil
         }
     }
 
+    @ViewBuilder
+    private var keyboardCaptureIndicator: some View {
+        if inputManager.hasExclusiveControl {
+            CaptureFrame()
+            Button {
+                inputManager.releaseExclusiveControl()
+            } label: {
+                Label("Release  \(inputManager.releaseKey.label)", systemImage: "keyboard.chevron.compact.down")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Release control with \(inputManager.releaseKey.keyNames)")
+            .help("Return the keyboard and mouse to this Mac (\(inputManager.releaseKey.keyNames))")
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        } else {
+            Label("Click video to control · \(inputManager.releaseKey.label) to release", systemImage: "keyboard")
+                .accessibilityLabel("Click the video to take control. Press \(inputManager.releaseKey.keyNames) to return to this Mac.")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .allowsHitTesting(false)
+        }
+    }
+
     private func setOCRMode(_ enabled: Bool) {
+        selectionTask?.cancel()
+        selectionMessage = nil
         webRTCManager.setFrameCaptureEnabled(enabled)
         if enabled {
             // OCR mode stops forwarding mouse events, so a button held now would never be released.
@@ -236,16 +299,8 @@ struct VideoSurfaceView: View {
         )
         let videoPoint = CGPoint(x: normalized.x, y: 1.0 - normalized.y)
 
-        Task {
-            do {
-                let text = try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame)
-                await MainActor.run {
-                    selectedText = text
-                    isShowingOCRResult = true
-                }
-            } catch {
-                print("OCR failed: \(error)")
-            }
+        recognizeSelection {
+            try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame)
         }
     }
 
@@ -276,15 +331,27 @@ struct VideoSurfaceView: View {
         let region = CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
         guard region.width > 0.001, region.height > 0.001 else { return }
 
-        Task {
+        recognizeSelection {
+            try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame)
+        }
+    }
+
+    private func recognizeSelection(_ recognize: @escaping @MainActor () async throws -> String) {
+        selectionTask?.cancel()
+        selectionMessage = "Reading selection…"
+        selectionTask = Task { @MainActor in
             do {
-                let text = try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame)
-                await MainActor.run {
-                    selectedText = text
-                    isShowingOCRResult = true
-                }
+                let text = try await recognize()
+                guard !Task.isCancelled, isOCRModeEnabled else { return }
+                guard !text.isEmpty else { throw OCRError.noTextFound }
+                selectionMessage = nil
+                selectedText = text
+                isShowingOCRResult = true
             } catch {
-                print("OCR failed: \(error)")
+                guard !Task.isCancelled, isOCRModeEnabled else { return }
+                selectionMessage = (error as? OCRError) == .noVideoFrame
+                    ? "Waiting for video. Select the text again."
+                    : "Couldn’t read this selection. Try a larger area."
             }
         }
     }
