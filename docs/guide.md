@@ -82,11 +82,11 @@ Open **Power** in a connected viewer to see the ATX board and target KVM. **Refr
 
 | Button | Effect |
 | --- | --- |
-| **Press Power…** | Sends a short press. It starts an off PC. On a running PC, the operating system decides what to do. |
-| **Restart…** | Presses the reset switch once. The PC may reboot immediately and lose unsaved work. |
-| **Force Off…** | Holds the power button to force shutdown. Unsaved work can be lost. |
+| **Press Power** | Sends a short press. It starts an off PC. On a running PC, the operating system decides what to do. |
+| **Restart** | Presses the reset switch once. The PC may reboot immediately and lose unsaved work. |
+| **Force Off** | Holds the power button to force shutdown. Unsaved work can be lost. |
 
-Each button asks for confirmation and sends one request. The power indicator is the board’s reading. It can say **off** while the PC is running. An enabled, idle board permits all three buttons, including at the remote login screen. View Only disables power writes. An accepted request means the board queued the press. Check the video for the physical result. A lost reply calls for a status refresh before another press.
+Each click sends one command after Overlook checks that the same KVM session is active and the board is ready. The power indicator is the board’s reading. It can say **off** while the PC is running. An enabled, idle board permits all three buttons, including at the remote login screen. View Only disables power writes. An accepted request means the board queued the press. Check the video for the physical result. A lost reply calls for a status refresh before another press.
 
 ## Troubleshooting
 

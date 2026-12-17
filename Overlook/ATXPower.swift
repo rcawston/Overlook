@@ -43,7 +43,7 @@ struct ATXState: Decodable, Equatable {
     }
 
     /// A board can report off while the PC is running. Button availability follows
-    /// the board's readiness. Its power reading is shown to the person confirming.
+    /// the board's readiness.
     var readyForCommands: Bool { enabled && !busy }
 }
 
@@ -117,13 +117,12 @@ final class ATXPower: ObservableObject, Identifiable {
         }
     }
 
-    func pressConfirmed(_ button: ATXButton) async {
+    func pressButton(_ button: ATXButton) async {
         guard buttonsEnabled, let previous = state else { return }
         working = true
         defer { working = false }
         message = nil
-        // A short press can have the opposite effect if the PC changed state
-        // while the confirmation was visible. Recheck before any write.
+        // A short press can have the opposite effect if the PC changed state since the last read.
         do {
             let latest = try await read()
             guard active, !Task.isCancelled else { return }
@@ -180,7 +179,6 @@ final class ATXPower: ObservableObject, Identifiable {
 struct ATXPowerSheet: View {
     @ObservedObject var control: ATXPower
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmation: ATXButton?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -211,9 +209,9 @@ struct ATXPowerSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(role: button == .power ? nil : .destructive) {
-                        confirmation = button
+                        Task { await control.pressButton(button) }
                     } label: {
-                        Text(button.title + "…").frame(width: 108)
+                        Text(button.title).frame(width: 108)
                     }
                     .disabled(!control.buttonsEnabled)
                 }
@@ -230,13 +228,5 @@ struct ATXPowerSheet: View {
         .frame(width: 520)
         .task { await control.refresh() }
         .onDisappear { control.close() }
-        .alert(item: $confirmation) { button in
-            Alert(title: Text("\(button.title) on \(control.target)?"),
-                  message: Text(button.detail),
-                  primaryButton: .destructive(Text(button.title)) {
-                      Task { await control.pressConfirmed(button) }
-                  },
-                  secondaryButton: .cancel())
-        }
     }
 }

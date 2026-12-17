@@ -28,7 +28,7 @@ struct ATXPowerTests {
             precondition(!idle.buttonsEnabled)
             await idle.refresh()
             precondition(idle.buttonsEnabled && commands.isEmpty)
-            for button in ATXButton.allCases { await idle.pressConfirmed(button) }
+            for button in ATXButton.allCases { await idle.pressButton(button) }
             precondition(commands == ATXButton.allCases && idle.buttonsEnabled)
         }
 
@@ -56,14 +56,14 @@ struct ATXPowerTests {
             afterPause?()
         })
 
-        await model.pressConfirmed(.reset)
+        await model.pressButton(.reset)
         precondition(reads == 0 && sent.isEmpty)
         for value in [disabled, busy] {
             reading = value
             await model.refresh()
             for button in ATXButton.allCases {
                 precondition(!model.buttonsEnabled)
-                await model.pressConfirmed(button)
+                await model.pressButton(button)
             }
         }
         precondition(sent.isEmpty)
@@ -72,28 +72,28 @@ struct ATXPowerTests {
         await model.refresh()
         precondition(model.buttonsEnabled && sent.isEmpty)
         reading = off
-        await model.pressConfirmed(.power)
+        await model.pressButton(.power)
         precondition(sent.isEmpty && model.state == off)
         precondition(model.buttonsEnabled)
 
         reading = on
         await model.refresh()
         disconnectDuringRead = true
-        await model.pressConfirmed(.power)
+        await model.pressButton(.power)
         precondition(sent.isEmpty && !model.active)
         disconnectDuringRead = false
         current = true
         failRead = true
-        await model.pressConfirmed(.power)
+        await model.pressButton(.power)
         precondition(sent.isEmpty && model.state == nil)
         failRead = false
         await model.refresh()
         onPress = {
             precondition(!model.buttonsEnabled && model.working)
-            await model.pressConfirmed(.power)
+            await model.pressButton(.power)
         }
         for button in ATXButton.allCases {
-            await model.pressConfirmed(button)
+            await model.pressButton(button)
         }
         precondition(sent == [.power, .reset, .powerLong])
         precondition(pauses == [.milliseconds(900), .milliseconds(900), .milliseconds(6700)])
@@ -101,19 +101,19 @@ struct ATXPowerTests {
         onPress = nil
         pauses = []
         afterPause = { reading = pauses.count == 1 ? busy : off }
-        await model.pressConfirmed(.power)
+        await model.pressButton(.power)
         precondition(pauses == [.milliseconds(900), .seconds(1)])
         precondition(sent.count == 4 && model.state == off && model.buttonsEnabled)
         afterPause = nil
         reading = on
         await model.refresh()
         failPress = true
-        await model.pressConfirmed(.reset)
-        await model.pressConfirmed(.reset)
+        await model.pressButton(.reset)
+        await model.pressButton(.reset)
         precondition(sent.count == 5 && model.state == nil && model.message?.contains("rejected") == true)
         await model.refresh()
         model.close()
-        await model.pressConfirmed(.power)
+        await model.pressButton(.power)
         precondition(sent.count == 5 && !model.active)
         var lateReads = 0
         var live = true
@@ -122,7 +122,7 @@ struct ATXPowerTests {
             return on
         }, press: { _ in }, isCurrent: { live }, pause: { _ in live = false })
         await disconnected.refresh()
-        await disconnected.pressConfirmed(.reset)
+        await disconnected.pressButton(.reset)
         precondition(!disconnected.active && lateReads == 2)
 
         var attempts = 0
@@ -131,8 +131,8 @@ struct ATXPowerTests {
             throw URLError(.timedOut)
         }, isCurrent: { true })
         await lost.refresh()
-        await lost.pressConfirmed(.reset)
-        await lost.pressConfirmed(.reset)
+        await lost.pressButton(.reset)
+        await lost.pressButton(.reset)
         precondition(attempts == 1 && lost.state == nil && lost.message?.contains("No confirmation") == true)
 
         print("ATX controls passed for on, off, LED-only and unknown readings. Busy, unavailable, stale and duplicate requests stayed blocked.")

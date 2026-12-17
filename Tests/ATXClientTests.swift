@@ -61,7 +61,7 @@ struct ATXClientTests {
             precondition(SimulatedBoard.requests == [read] && model.buttonsEnabled)
             for (button, expected) in actions {
                 SimulatedBoard.requests = []
-                await model.pressConfirmed(button)
+                await model.pressButton(button)
                 precondition(SimulatedBoard.requests == [read, expected, read])
                 precondition(model.state?.poweredOn == (report == "on"))
             }
@@ -70,8 +70,8 @@ struct ATXClientTests {
         // A lost reply can mean the board already pressed the reset switch.
         SimulatedBoard.loseClickReply = true
         SimulatedBoard.requests = []
-        await model.pressConfirmed(.reset)
-        await model.pressConfirmed(.reset)
+        await model.pressButton(.reset)
+        await model.pressButton(.reset)
         precondition(SimulatedBoard.requests == [read, reset] && model.state == nil)
         SimulatedBoard.loseClickReply = false
 

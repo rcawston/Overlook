@@ -23,7 +23,7 @@ By default, **⇧⌘V** types your Mac clipboard on the remote. To keep only the
 | Audio | Turn remote sound on or off, adjust its volume, and share the Mac microphone from the toolbar. Overlook remembers these choices for each KVM. |
 | Displays | Search 13 EDID presets by resolution, refresh rate, or manufacturer. Inspect a preset or custom EDID before applying it, then verify the profile reported by the KVM. |
 | Virtual Media | Move files through the KVM’s USB storage or mount a disk image as a read-only CD/DVD on the remote PC. |
-| PC power | With the GL-ATXPC board connected, send a short power press, hardware reset, or long power press. Each action asks for confirmation. |
+| PC power | With a GL-ATXPC board connected, use one click to press Power, restart the PC, or force it off. |
 
 The original project provides WebRTC streaming, keyboard and mouse input, typed paste, on-device OCR, Clean View, View Only, and Keychain integration. This fork adds the controls and workflows above. [Upstream README](https://github.com/rcawston/Overlook#readme)
 
