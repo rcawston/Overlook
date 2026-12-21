@@ -213,7 +213,7 @@ Press `⌘⇧M`, choose **View → View Only**, or use the toolbar button (mouse
 
 In view-only mode:
 
-- No keyboard, mouse, scroll or paste (`⌘V`) input reaches the remote machine. Switching stops capture through the regular capture-stop path.
+- No keyboard, mouse, scroll or paste (`⌘V`) input reaches the remote machine. Switching stops capture through the regular capture-stop path and cancels a paste that is still being typed.
 - Drag anywhere on the video to move the window, also in clean view. A plain click does nothing.
 - OCR selection still works when you enable it, and takes precedence over moving the window.
 - App and window shortcuts (`⌘Q`, `⌘W`, `⌘M`, …) act locally. `⌘C` no longer toggles OCR; use the toolbar button.
@@ -303,6 +303,16 @@ Choose it per device in **Settings → Keyboard settings → Remote keyboard lay
 
 The choice is saved with the device.
 
+### Cancel a running paste
+
+A long paste takes a while: the device types roughly 80 characters per second. While it runs:
+
+- Press `Esc` (without modifiers) to stop it. This `Esc` is handled locally and not sent to the remote; any other time `Esc` reaches the remote as usual.
+- Or click **Cancel** in the progress bar at the bottom of the window ("Pasting 500 of 2,100 characters"). The bar appears after half a second, so short pastes don't flash it, and is hidden in clean view, where `Esc` still works.
+- Disconnecting, connecting, signing in again (for example when **Reconnect** finds that kvmd restarted) or switching to view-only mode cancels it automatically. A plain video **Reconnect** leaves it running.
+
+Cancelling stops the typing right away, also in the middle of a chunk. Text already typed stays on the remote, and nothing is retried. A cancelled paste shows no error.
+
 ### Tips
 
 - If you paste a very large block of text, the remote side may take time to process. The device types roughly 80 characters per second; Overlook sends long text in consecutive chunks of up to 500 characters and stops at the first chunk that fails.
@@ -321,6 +331,7 @@ Overlook includes a few “quality of life” shortcuts.
 - **Insert** and **Ctrl+Alt+Delete**: no shortcut by default; record one in Settings (see below).
 - `⌃⌘C`: toggles clean view (handled locally, not sent to the remote).
 - `⌘⇧M`: switches to view-only mode (handled locally, not sent to the remote).
+- `Esc`: cancels a running paste (only while one runs; otherwise sent to the remote).
 
 ### Remote keyboard actions
 
