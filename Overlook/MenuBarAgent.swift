@@ -175,7 +175,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             deviceMenu.addItem(noDevicesItem)
         } else {
             for device in availableDevices {
-                let deviceItem = NSMenuItem(title: device.name, action: #selector(connectToDevice(_:)), keyEquivalent: "")
+                let deviceItem = NSMenuItem(title: device.displayName, action: #selector(connectToDevice(_:)), keyEquivalent: "")
                 deviceItem.target = self
                 deviceItem.representedObject = device
                 
@@ -197,7 +197,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             forgetMenu.addItem(NSMenuItem(title: "No saved devices", action: nil, keyEquivalent: ""))
         } else {
             for device in savedDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(forgetDevice(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(forgetDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 forgetMenu.addItem(item)
@@ -214,7 +214,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             forgetPasswordMenu.addItem(NSMenuItem(title: "No saved passwords", action: nil, keyEquivalent: ""))
         } else {
             for device in passwordDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(forgetSavedPassword(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(forgetSavedPassword(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 forgetPasswordMenu.addItem(item)
@@ -231,7 +231,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             removeMenu.addItem(NSMenuItem(title: "No manual devices", action: nil, keyEquivalent: ""))
         } else {
             for device in manualDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(removeManualDevice(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: device.displayName, action: #selector(removeManualDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device
                 removeMenu.addItem(item)
@@ -264,7 +264,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private func updateStatusMenuItem() {
         if let statusItem = menu?.items.first(where: { $0.tag == 100 }) {
             if let device = kvmDeviceManager.connectedDevice {
-                statusItem.title = "Connected to \(device.name)"
+                statusItem.title = "Connected to \(device.displayName)"
             } else {
                 statusItem.title = "Status: Disconnected"
             }
@@ -363,6 +363,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     private func connectSession(to device: KVMDevice, password: String? = nil) async {
+        NotificationCenter.default.post(name: .overlookUserConnectionStarted, object: nil)
         showMainWindow()
 
         var password = password
@@ -633,7 +634,7 @@ class MenuBarAgent: NSObject, ObservableObject {
             
             if let statusItem = menu?.items.first(where: { $0.tag == 100 }) {
                 if connected, let device = device {
-                    statusItem.title = "Connected to \(device.name)"
+                    statusItem.title = "Connected to \(device.displayName)"
                 } else {
                     statusItem.title = "Status: Disconnected"
                 }
@@ -754,7 +755,7 @@ struct MenuBarDeviceRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading) {
-                Text(device.name)
+                Text(device.displayName)
                     .font(.subheadline)
                     .fontWeight(.medium)
                 

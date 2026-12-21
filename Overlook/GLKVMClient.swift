@@ -246,7 +246,7 @@ final class GLKVMClient {
 
     /// With `allowInsecureTLS`, the device's self-signed certificate is accepted if it matches
     /// the pin for `host:port` (see `DeviceTLSDelegate`); otherwise the system's checks apply.
-    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true) throws {
+    init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true, timeout: TimeInterval? = nil) throws {
         let scheme = Self.defaultHTTPScheme(for: port)
         guard let url = URL(string: "\(scheme)://\(host):\(port)") else {
             throw ClientError.invalidBaseURL
@@ -256,8 +256,8 @@ final class GLKVMClient {
         self.authToken = authToken
 
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = timeout ?? 15
+        config.timeoutIntervalForResource = timeout ?? 30
 
         let trustDelegate = allowInsecureTLS ? DeviceTLSDelegate(host: host, port: port) : nil
         self.trustDelegate = trustDelegate
