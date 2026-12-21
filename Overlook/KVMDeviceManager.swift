@@ -1234,6 +1234,11 @@ enum DeviceCertificatePins {
         "\(host.lowercased()):\(port)"
     }
 
+    /// True if both addresses share one pin: same port, host names compared ignoring case.
+    static func sameAddress(host: String, port: Int, as otherHost: String, port otherPort: Int) -> Bool {
+        key(host: host, port: port) == key(host: otherHost, port: otherPort)
+    }
+
     private static func readAll() -> [String: String] {
         UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
     }
@@ -1284,6 +1289,12 @@ struct DeviceCertificateMismatch: Error, CustomStringConvertible {
 
     var hostPort: String {
         "\(host):\(port)"
+    }
+
+    /// True if `device` is reached at the address whose pin did not match, compared the way
+    /// pins are looked up (host names ignoring case).
+    func concerns(_ device: KVMDevice) -> Bool {
+        DeviceCertificatePins.sameAddress(host: host, port: port, as: device.host, port: device.port)
     }
 
     /// The warning shown in the main window and from the menu bar.

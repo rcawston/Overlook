@@ -563,8 +563,7 @@ struct ContentView: View {
                     // The certificate at this address can no longer be trusted: end a session that
                     // is still open to it (e.g. from Reconnect), as Disconnect does. A session to
                     // another device stays.
-                    if let connected = kvmDeviceManager.connectedDevice,
-                       connected.host == device.host, connected.port == device.port {
+                    if let connected = kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
                         endSession()
                     }
                     pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
