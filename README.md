@@ -222,6 +222,10 @@ Every new connection starts in Control mode. The mode is kept while connected to
 
 ---
 
+## Switching inputs
+
+On a Comet X or other KVM that reports multiple inputs, the menu beside **Connections** shows the selected port. Choose another port by its configured name or port number. If virtual USB storage or an ISO is mounted, Overlook asks for confirmation before switching. If you see "No HDMI signal" you may need to send a keypress or mouse movement.
+
 ## Window size
 
 **Window → Window Size** resizes the window relative to the current video resolution: **0.25×**, **0.5×**, **0.75×**, **1× (1:1 pixels)**, **1.5×** or **2×**.

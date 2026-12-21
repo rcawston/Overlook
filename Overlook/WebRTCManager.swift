@@ -171,6 +171,13 @@ class WebRTCManager: NSObject, ObservableObject {
         }
     }
     
+    var hasRecentVideoActivity: Bool {
+        guard isConnected else { return false }
+        if let frame = getLastVideoFrameTime(), CACurrentMediaTime() - frame < 1 { return true }
+        guard let timestamp = lastInboundVideoBytesTimestamp, let kbps = inboundVideoKbps else { return false }
+        return kbps > 0 && Date().timeIntervalSince1970 - timestamp < 2
+    }
+
     private func setupWebRTC() {
         let inputUID = (UserDefaults.standard.string(forKey: audioInputDeviceUIDDefaultsKey) ?? "")
         let outputUID = (UserDefaults.standard.string(forKey: audioOutputDeviceUIDDefaultsKey) ?? "")
