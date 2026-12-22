@@ -55,6 +55,34 @@ struct DeviceSelectionTests {
         precondition(ConnectionAudioPreferences.load(for: sameAddress, from: UserDefaults(suiteName: suite)!) == rememberedAudio)
         precondition(ConnectionAudioPreferences.load(for: otherPort, from: defaults) == freshAudio)
         precondition(ConnectionAudioPreferences.load(for: first, from: defaults) == freshAudio)
+        // The Settings toggle and the next connection must see the same value.
+        var settings = ConnectionAudioSettings(defaults: defaults)
+        settings.update(for: nil, microphone: true)
+        precondition(settings.preferences(for: nil).microphone && settings.preferences(for: first).microphone)
+        settings.select(first)
+        precondition(!settings.hasPendingChanges && settings.preferences(for: first).microphone)
+        settings.update(for: first, microphone: false)
+        precondition(!settings.preferences(for: first).microphone)
+        settings.select(first) // connect after explicitly disabling the microphone
+        precondition(!settings.preferences(for: first).microphone)
+        precondition(!ConnectionAudioPreferences.load(for: first, from: defaults).microphone)
+
+        // A per-device edit can arrive before SwiftUI reports its selection change.
+        settings.update(for: nil, microphone: true, volume: 0.6)
+        settings.update(for: first, microphone: false)
+        settings.select(first)
+        let savedAudio = ConnectionAudioPreferences.load(for: first, from: defaults)
+        precondition(!savedAudio.microphone && savedAudio.volume == 0.6)
+        precondition(settings.preferences(for: second) == rememberedAudio)
+        settings.update(for: nil, microphone: false)
+        settings.select(second) // direct menu-bar connection
+        precondition(settings.preferences(for: second) == .init(playback: true, microphone: false, volume: 0.37))
+        precondition(ConnectionAudioPreferences.load(for: second, from: defaults) == settings.preferences(for: second))
+        settings.update(for: nil, playback: false)
+        settings.update(for: second, playback: true)
+        settings.select(second)
+        precondition(settings.preferences(for: second).playback && !settings.hasPendingChanges)
+
         let silent = ConnectionAudioPreferences(playback: false, microphone: false, volume: 0)
         silent.save(for: second, in: defaults)
         precondition(ConnectionAudioPreferences.load(for: renamed, from: defaults) == silent)

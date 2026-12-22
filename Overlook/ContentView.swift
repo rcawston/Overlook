@@ -219,7 +219,7 @@ struct ContentView: View {
     }
 
     private func sessionEvents(_ content: some View) -> some View {
-        content
+        windowEvents(content)
         .onAppear {
             applyAppAppearance()
             inputManager.setup(with: webRTCManager)
@@ -245,6 +245,9 @@ struct ContentView: View {
         .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
         .onChange(of: isOCRModeEnabled) { _, _ in updateInputCaptureForUIOverlays() }
         .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
+        .onChange(of: kvmDeviceManager.connectedDevice ?? selectedDevice) { _, target in
+            webRTCManager.selectAudioDevice(target)
+        }
         .onChange(of: showingSettings) { _, _ in
             updateInputCaptureForUIOverlays()
         }
@@ -280,6 +283,10 @@ struct ContentView: View {
         .onChange(of: inputManager.pasteErrorMessage) { _, _ in
             updateInputCaptureForUIOverlays()
         }
+    }
+
+    private func windowEvents(_ content: some View) -> some View {
+        content
         .onChange(of: windowRef) { _, newValue in
             isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
             showFullscreenControls = false

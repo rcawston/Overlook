@@ -1140,6 +1140,42 @@ struct ConnectionAudioPreferences: Codable, Equatable {
     }
 }
 
+/// Before a KVM is selected, remember only the controls the user actually changed.
+/// Both the settings UI and a connection started without a window use this same value.
+struct ConnectionAudioSettings {
+    private let defaults: UserDefaults
+    private var playback: Bool?
+    private var microphone: Bool?
+    private var volume: Double?
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    var hasPendingChanges: Bool { playback != nil || microphone != nil || volume != nil }
+
+    func preferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
+        var value = device.map { ConnectionAudioPreferences.load(for: $0, from: defaults) } ?? .init()
+        if let playback { value.playback = playback }
+        if let microphone { value.microphone = microphone }
+        if let volume { value.volume = volume }
+        return value
+    }
+
+    mutating func update(for device: KVMDevice?, playback: Bool? = nil, microphone: Bool? = nil, volume: Double? = nil) {
+        if let playback { self.playback = playback }
+        if let microphone { self.microphone = microphone }
+        if let volume, volume.isFinite { self.volume = min(1, max(0, volume)) }
+        if let device { select(device) }
+    }
+
+    mutating func select(_ device: KVMDevice) {
+        guard hasPendingChanges else { return }
+        preferences(for: device).save(for: device, in: defaults)
+        self = Self(defaults: defaults)
+    }
+}
+
 enum KVMDeviceType: String, Codable, CaseIterable {
     case glinetComet = "glinet_comet"
     case generic = "generic"

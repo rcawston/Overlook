@@ -64,7 +64,7 @@ Video settings include Low latency and Smart processing and quality presets from
 
 ## Audio
 
-Open **Audio** in the toolbar to turn remote playback on or off, change volume, or share the Mac microphone. macOS asks for microphone access the first time you enable sharing. Each KVM remembers playback, volume and microphone sharing. A new KVM starts with playback and microphone sharing off. Disconnecting ends the audio session.
+Open **Audio** in the toolbar to turn remote playback on or off, change volume, or share the Mac microphone. macOS asks for microphone access the first time you enable sharing. Each KVM remembers playback, volume and microphone sharing. A new KVM starts with playback and microphone sharing off. If no KVM is selected, only the controls you change apply to the next KVM you select or connect to. You can change them again before connecting. Disconnecting ends the audio session.
 
 The input and output device selections apply across this Mac. After plugging in a headset, open **Settings → Audio → Refresh Devices**. Choose **Reconnect Stream** to apply a different input or output device to the current session.
 

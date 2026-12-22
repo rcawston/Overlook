@@ -614,7 +614,7 @@ struct WebUISettingsPanel: View {
                 Text("Sound, volume and microphone sharing are remembered for \(settingsDevice.displayName).")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("These choices apply to the next KVM you connect to during this session.")
+                Text("These choices apply to the next KVM you select or connect to during this session.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if connected {

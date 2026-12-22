@@ -66,13 +66,12 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published private(set) var micEnabled = false
     @Published private(set) var updatingAudio = false
     @Published private(set) var audioNotice: String?
-    @Published private var preferredAudio = ConnectionAudioPreferences()
+    @Published private var audioSettings: ConnectionAudioSettings
+    private var preferredAudio: ConnectionAudioPreferences { audioPreferences(for: lastConnectedDevice) }
     var playbackVolume: Double {
         get { audioPreferences(for: lastConnectedDevice).volume }
         set { setPlaybackVolume(newValue, for: lastConnectedDevice) }
     }
-    // Settings can also be opened before the user has added or selected a KVM.
-    private var nextConnectionAudio: ConnectionAudioPreferences?
     private let audioDefaults: UserDefaults
     private var streamGeneration = UUID()
     @Published var preferLowLatencyPlayout = true
@@ -153,6 +152,7 @@ class WebRTCManager: NSObject, ObservableObject {
 
     init(audioDefaults: UserDefaults = .standard, requestMicrophoneAccess: @escaping () async -> Bool) {
         self.audioDefaults = audioDefaults
+        self.audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
         self.requestMicrophoneAccess = requestMicrophoneAccess
         super.init()
         setupWebRTC()
@@ -308,10 +308,8 @@ class WebRTCManager: NSObject, ObservableObject {
     func connect(to device: KVMDevice) async throws {
         if peerConnection != nil || webSocketTask != nil { disconnect() }
         let generation = streamGeneration
+        selectAudioDevice(device)
         lastConnectedDevice = device
-        preferredAudio = nextConnectionAudio ?? ConnectionAudioPreferences.load(for: device, from: audioDefaults)
-        nextConnectionAudio?.save(for: device, in: audioDefaults)
-        nextConnectionAudio = nil
         audioNotice = nil
         setupWebRTC()
 
@@ -527,30 +525,20 @@ class WebRTCManager: NSObject, ObservableObject {
         lastConnectedDevice?.matches(host: device.host, port: device.port) == true
     }
 
-    func audioPreferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
-        guard let device else { return nextConnectionAudio ?? ConnectionAudioPreferences() }
-        return isAudioTarget(device) ? preferredAudio : ConnectionAudioPreferences.load(for: device, from: audioDefaults)
+    func selectAudioDevice(_ device: KVMDevice?) {
+        guard let device, audioSettings.hasPendingChanges else { return }
+        audioSettings.select(device)
     }
 
-    private func saveAudioPreferences(_ preferences: ConnectionAudioPreferences, for device: KVMDevice?) {
-        if let device {
-            preferences.save(for: device, in: audioDefaults)
-            if isAudioTarget(device) {
-                preferredAudio = preferences
-                return
-            }
-        } else {
-            nextConnectionAudio = preferences
-        }
-        objectWillChange.send()
+    func audioPreferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
+        audioSettings.preferences(for: device)
     }
 
     func setPlaybackVolume(_ value: Double, for device: KVMDevice?) {
         guard value.isFinite else { return }
-        var preferences = audioPreferences(for: device)
-        preferences.volume = min(1, max(0, value))
-        saveAudioPreferences(preferences, for: device)
+        audioSettings.update(for: device, volume: value)
         guard let device, isAudioTarget(device) else { return }
+        let preferences = audioPreferences(for: device)
         for receiver in audioPeerConnection?.receivers ?? [] {
             (receiver.track as? RTCAudioTrack)?.source.volume = preferences.volume
         }
@@ -560,9 +548,11 @@ class WebRTCManager: NSObject, ObservableObject {
         let device = target ?? lastConnectedDevice
         let current = device.map(isAudioTarget) ?? false
         guard !current || !updatingAudio else { return }
-        var preferences = audioPreferences(for: device)
-        if microphone { preferences.microphone = enabled } else { preferences.playback = enabled }
-        saveAudioPreferences(preferences, for: device)
+        if microphone {
+            audioSettings.update(for: device, microphone: enabled)
+        } else {
+            audioSettings.update(for: device, playback: enabled)
+        }
         guard current, let device else { return }
         let generation = streamGeneration
         updatingAudio = true
@@ -616,9 +606,7 @@ class WebRTCManager: NSObject, ObservableObject {
             let granted = await requestMicrophoneAccess()
             guard peerConnection === video, janusSessionId == session else { throw CancellationError() }
             if !granted {
-                var preferences = preferredAudio
-                preferences.microphone = false
-                saveAudioPreferences(preferences, for: device)
+                audioSettings.update(for: device, microphone: false)
                 audioNotice = "Allow Overlook in System Settings → Privacy & Security → Microphone to share your microphone."
             }
         }
@@ -1316,8 +1304,7 @@ class WebRTCManager: NSObject, ObservableObject {
         audioNotice = nil
         if endingSession {
             lastConnectedDevice = nil
-            preferredAudio = ConnectionAudioPreferences()
-            nextConnectionAudio = nil
+            audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
         }
         signalingLost = false
         streamGeneration = UUID()
