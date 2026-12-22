@@ -55,8 +55,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     
     private let deviceDefaults: UserDefaults
 
-    init(deviceDefaults: UserDefaults) {
+    private let credentials: any DeviceCredentialStoring
+
+    init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring) {
         self.deviceDefaults = deviceDefaults
+        self.credentials = credentials
         super.init()
         loadPersistedDevices()
         if let address = deviceDefaults.string(forKey: Self.automaticConnectionKey), !address.isEmpty {
@@ -66,11 +69,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
 
     override convenience init() {
-        self.init(deviceDefaults: .standard)
+        self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore())
         setupNetworkMonitoring()
         migratePlaintextTokens()
         Task {
-            savedPasswordDeviceKeys = await Task.detached(operation: { DeviceCredentialStore.accounts(of: .password) }).value
+            savedPasswordDeviceKeys = await credentials.accounts(of: .password)
         }
     }
     
@@ -694,7 +697,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
     }
 
-    func forgetDevice(_ device: KVMDevice) {
+    @discardableResult
+    func forgetDevice(_ device: KVMDevice) -> Task<Void, Never> {
         let host = device.host
         let port = device.port
 
@@ -706,18 +710,19 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         deviceDefaults.removeObject(forKey: RemoteKeyboardShortcuts.connectionKey(device.connectionString))
 
         let key = credentialKey(host: host, port: port)
-        Task.detached {
-            DeviceCredentialStore.delete(.authToken, account: key)
-            DeviceCredentialStore.delete(.password, account: key)
+        let deletion = Task { [credentials] in
+            await credentials.delete(.authToken, account: key)
+            await credentials.delete(.password, account: key)
         }
         savedPasswordDeviceKeys.remove(key)
-        DeviceCertificatePins.removePin(host: host, port: port)
+        DeviceCertificatePins.removePin(host: host, port: port, from: deviceDefaults)
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
         if connectedDevice?.host == host, connectedDevice?.port == port {
             connectedDevice = nil
             glkvmClient = nil
         }
+        return deletion
     }
     
     func hasSavedPassword(for device: KVMDevice) -> Bool {
@@ -729,14 +734,14 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     func savedPassword(for device: KVMDevice) async -> String? {
         guard hasSavedPassword(for: device) else { return nil }
         let key = credentialKey(host: device.host, port: device.port)
-        return await Task.detached(operation: { DeviceCredentialStore.read(.password, account: key) }).value
+        return await credentials.read(.password, account: key)
     }
 
     func forgetSavedPassword(for device: KVMDevice) {
         let key = credentialKey(host: device.host, port: device.port)
         savedPasswordDeviceKeys.remove(key)
-        Task.detached {
-            DeviceCredentialStore.delete(.password, account: key)
+        Task { [credentials] in
+            await credentials.delete(.password, account: key)
         }
     }
 
@@ -766,7 +771,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             finalDevice = device
             if finalDevice.authToken.isEmpty {
                 let key = credentialKey(host: device.host, port: device.port)
-                if let storedToken = await Task.detached(operation: { DeviceCredentialStore.read(.authToken, account: key) }).value {
+                if let storedToken = await credentials.read(.authToken, account: key) {
                     finalDevice.authToken = storedToken
                 }
             }
@@ -828,12 +833,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private func updateSavedPassword(_ password: String, remember: Bool, for device: KVMDevice) async {
         let key = credentialKey(host: device.host, port: device.port)
         if remember {
-            if await Task.detached(operation: { DeviceCredentialStore.save(password, as: .password, account: key) }).value {
+            if await credentials.save(password, as: .password, account: key) {
                 savedPasswordDeviceKeys.insert(key)
             }
         } else if savedPasswordDeviceKeys.contains(key) {
             savedPasswordDeviceKeys.remove(key)
-            await Task.detached(operation: { DeviceCredentialStore.delete(.password, account: key) }).value
+            await credentials.delete(.password, account: key)
         }
     }
 
@@ -849,7 +854,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let token = device.authToken
         guard !token.isEmpty else { return true }
         let key = credentialKey(host: device.host, port: device.port)
-        return await Task.detached(operation: { DeviceCredentialStore.save(token, as: .authToken, account: key) }).value
+        return await credentials.save(token, as: .authToken, account: key)
     }
 
     private func persistDevice(_ device: KVMDevice, pendingToken: String? = nil, renameTo newName: String? = nil) -> KVMDevice {
@@ -926,9 +931,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         guard !pending.isEmpty else { return }
 
         Task {
-            let migrated = await Task.detached(operation: {
-                pending.filter { DeviceCredentialStore.save($0.token, as: .authToken, account: $0.key) }
-            }).value
+            var migrated: [(key: String, token: String)] = []
+            for item in pending {
+                if await credentials.save(item.token, as: .authToken, account: item.key) {
+                    migrated.append(item)
+                }
+            }
             guard !migrated.isEmpty else { return }
 
             var current = readPersistedDevices()
@@ -1231,13 +1239,20 @@ enum KVMError: Error, LocalizedError {
 
 // MARK: - Keychain
 
+protocol DeviceCredentialStoring: Sendable {
+    typealias Kind = DeviceCredentialStore.Kind
+    func read(_ kind: Kind, account: String) async -> String?
+    func save(_ value: String, as kind: Kind, account: String) async -> Bool
+    func delete(_ kind: Kind, account: String) async
+    func accounts(of kind: Kind) async -> Set<String>
+}
+
 /// Stores device credentials as generic-password items in the macOS Keychain:
 /// service `<bundle ID>.auth-token` or `<bundle ID>.password`, account `host:port`.
 /// Items are never synchronized through iCloud and are only readable after the first
-/// unlock on this Mac. Secrets are never logged. The functions are synchronous; call
-/// them off the main thread.
-enum DeviceCredentialStore {
-    enum Kind: String {
+/// unlock on this Mac. This actor keeps blocking Keychain calls off the main actor.
+actor DeviceCredentialStore: DeviceCredentialStoring {
+    enum Kind: String, Sendable {
         case authToken = "auth-token"
         case password
 
@@ -1248,9 +1263,9 @@ enum DeviceCredentialStore {
 
     /// The data protection keychain needs a keychain access group (provisioning profile).
     /// Builds without one get errSecMissingEntitlement and use the login keychain instead.
-    private static let keychains = [true, false]
+    private let keychains = [true, false]
 
-    private static func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
+    private func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: kind.service,
@@ -1265,7 +1280,7 @@ enum DeviceCredentialStore {
         return query
     }
 
-    static func read(_ kind: Kind, account: String) -> String? {
+    func read(_ kind: Kind, account: String) -> String? {
         for dataProtection in keychains {
             var query = baseQuery(kind, account: account, dataProtection: dataProtection)
             query[kSecReturnData as String] = true
@@ -1283,7 +1298,7 @@ enum DeviceCredentialStore {
         return nil
     }
 
-    static func save(_ value: String, as kind: Kind, account: String) -> Bool {
+    func save(_ value: String, as kind: Kind, account: String) -> Bool {
         let attributes: [String: Any] = [
             kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -1316,7 +1331,7 @@ enum DeviceCredentialStore {
         return false
     }
 
-    static func delete(_ kind: Kind, account: String) {
+    func delete(_ kind: Kind, account: String) {
         for dataProtection in keychains {
             let status = SecItemDelete(baseQuery(kind, account: account, dataProtection: dataProtection) as CFDictionary)
             if status != errSecSuccess, status != errSecItemNotFound, status != errSecMissingEntitlement {
@@ -1326,7 +1341,7 @@ enum DeviceCredentialStore {
     }
 
     /// Accounts that have an item of this kind. Reads attributes only, never secrets.
-    static func accounts(of kind: Kind) -> Set<String> {
+    func accounts(of kind: Kind) -> Set<String> {
         var accounts: Set<String> = []
         for dataProtection in keychains {
             var query = baseQuery(kind, account: nil, dataProtection: dataProtection)
@@ -1348,7 +1363,7 @@ enum DeviceCredentialStore {
         return accounts
     }
 
-    private static func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
+    private func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
         NSLog("[Overlook keychain] %@ %@ failed: %@", kind.rawValue, operation, "\(status)")
     }
 }
@@ -1386,10 +1401,10 @@ enum DeviceCertificatePins {
         UserDefaults.standard.set(pins, forKey: defaultsKey)
     }
 
-    static func removePin(host: String, port: Int) {
-        var pins = readAll()
+    static func removePin(host: String, port: Int, from defaults: UserDefaults) {
+        var pins = defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
         guard pins.removeValue(forKey: key(host: host, port: port)) != nil else { return }
-        UserDefaults.standard.set(pins, forKey: defaultsKey)
+        defaults.set(pins, forKey: defaultsKey)
     }
 
     /// SHA-256 of the leaf certificate's DER encoding, as uppercase hex pairs separated by

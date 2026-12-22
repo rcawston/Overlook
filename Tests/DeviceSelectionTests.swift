@@ -1,8 +1,20 @@
 import Foundation
 
+private actor TestCredentials: DeviceCredentialStoring {
+    private(set) var deleted: [String] = []
+
+    func delete(_ kind: Kind, account: String) {
+        deleted.append("\(kind.rawValue) \(account)")
+    }
+
+    func read(_ kind: Kind, account: String) -> String? { preconditionFailure("Unexpected read") }
+    func save(_ value: String, as kind: Kind, account: String) -> Bool { preconditionFailure("Unexpected save") }
+    func accounts(of kind: Kind) -> Set<String> { preconditionFailure("Unexpected enumeration") }
+}
+
 @main
 struct DeviceSelectionTests {
-    @MainActor static func main() {
+    @MainActor static func main() async {
         func device(_ id: String, _ host: String, port: Int = 443) -> KVMDevice {
             KVMDevice(id: id, name: id, host: host, port: port, type: .glinetComet,
                       authToken: "", capabilities: [])
@@ -33,6 +45,7 @@ struct DeviceSelectionTests {
         let suite = "Overlook.DeviceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = TestCredentials()
         let freshAudio = ConnectionAudioPreferences()
         precondition(!freshAudio.playback && !freshAudio.microphone && freshAudio.volume == 1)
         precondition(ConnectionAudioPreferences.load(for: second, from: defaults) == freshAudio)
@@ -47,7 +60,7 @@ struct DeviceSelectionTests {
         precondition(ConnectionAudioPreferences.load(for: renamed, from: defaults) == silent)
         defaults.set(Data("invalid".utf8), forKey: first.audioPreferenceKey)
         precondition(ConnectionAudioPreferences.load(for: first, from: defaults) == freshAudio)
-        let manager = KVMDeviceManager(deviceDefaults: defaults)
+        let manager = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials)
         manager.connectedDevice = first
         manager.availableDevices = [first, discovered]
         let saved = manager.saveManualDevice(host: second.host, port: 443)
@@ -59,7 +72,7 @@ struct DeviceSelectionTests {
         precondition(duplicate.id == saved.id && duplicate.pasteKeymap == "de")
         let alternate = manager.saveManualDevice(host: second.host, port: 8443)
         precondition(alternate.id != saved.id)
-        let loaded = KVMDeviceManager(deviceDefaults: defaults)
+        let loaded = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials)
         precondition(loaded.availableDevices.count == 2 && loaded.availableDevices.contains(saved))
         precondition(loaded.connectedDevice == nil)
         manager.connectedDevice = duplicate
@@ -77,40 +90,41 @@ struct DeviceSelectionTests {
         let another = manager.saveManualDevice(host: second.host, port: 8443, customName: " Lab\nKVM ")
         precondition(another.displayName == "Lab KVM" && another.id == alternate.id)
         precondition(manager.connectedDevice?.displayName == named.displayName)
-        let reopened = KVMDeviceManager(deviceDefaults: defaults)
+        let reopened = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials)
         precondition(reopened.availableDevices.count == 2)
         precondition(reopened.availableDevices.first { $0.id == saved.id }?.customName == named.customName)
         precondition(reopened.availableDevices.first { $0.id == saved.id }?.pasteKeymap == "fr")
         let hyphenated = reopened.renameDevice(named, to: "demo-pc")
         precondition(reopened.renameDevice(named, to: "demo-pc").id == saved.id)
-        let confirmed = KVMDeviceManager(deviceDefaults: defaults)
+        let confirmed = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials)
         precondition(confirmed.availableDevices.count == 2)
         precondition(confirmed.availableDevices.first { $0.id == hyphenated.id }?.displayName == "demo-pc")
         let cleared = reopened.renameDevice(named, to: "\n  ")
         precondition(cleared.displayName == discovered.name && cleared.customName == nil)
-        precondition(KVMDeviceManager(deviceDefaults: defaults).availableDevices.first { $0.id == saved.id }?.customName == nil)
+        precondition(KVMDeviceManager(deviceDefaults: defaults, credentials: credentials).availableDevices.first { $0.id == saved.id }?.customName == nil)
 
         // A pre-alias record can still hold a token awaiting Keychain migration. A rename is local metadata only.
         let legacy = #"[{"host":"legacy.example","port":443,"name":"Original","type":"glinet_comet","authToken":"test-only","capabilities":[],"pasteKeymap":"de"}]"#
         let key = "overlook.saved_devices.v1"
         defaults.set(Data(legacy.utf8), forKey: key)
-        let legacyManager = KVMDeviceManager(deviceDefaults: defaults)
+        let legacyManager = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials)
         let old = legacyManager.availableDevices[0]
         precondition(old.customName == nil && old.displayName == "Original")
         let renamedLegacy = legacyManager.saveManualDevice(host: old.host, port: old.port, customName: "Main PC")
         precondition(renamedLegacy.id == old.id && renamedLegacy.displayName == "Main PC")
-        let restored = KVMDeviceManager(deviceDefaults: defaults).availableDevices[0]
+        let restored = KVMDeviceManager(deviceDefaults: defaults, credentials: credentials).availableDevices[0]
         precondition(restored.authToken == "test-only" && restored.pasteKeymap == "de" && restored.host == old.host)
         precondition(KVMError.authenticationFailed.passwordPromptMessage(for: restored, prefilled: false).contains("Main PC (legacy.example:443)"))
-        checkAutomaticConnections()
+        await checkAutomaticConnections()
         print("Device selection, renaming, audio preferences and automatic connections passed.")
     }
 
-    @MainActor private static func checkAutomaticConnections() {
+    @MainActor private static func checkAutomaticConnections() async {
+        let credentials = TestCredentials()
         let suite = "Overlook.StartupTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        func launch() -> KVMDeviceManager { KVMDeviceManager(deviceDefaults: defaults) }
+        func launch() -> KVMDeviceManager { KVMDeviceManager(deviceDefaults: defaults, credentials: credentials) }
 
         let empty = launch()
         precondition(empty.takeStartupDevice() == nil)
@@ -133,7 +147,12 @@ struct DeviceSelectionTests {
         precondition(launch().takeStartupDevice() == nil)
         precondition(RemoteKeyboardShortcuts.save(nil, for: .paste, connection: lab.connectionString, in: defaults) == nil)
         precondition(RemoteKeyboardShortcuts.load(for: lab.connectionString, from: defaults)[.paste] == nil)
-        next.forgetDevice(lab)
+        let pins = "overlook.certificate_pins.v1"
+        defaults.set(["desk.invalid:443": "desk", "desk.invalid:8443": "lab"], forKey: pins)
+        await next.forgetDevice(lab).value
+        let firstDeletes = await credentials.deleted
+        precondition(firstDeletes == ["auth-token desk.invalid:8443", "password desk.invalid:8443"])
+        precondition(defaults.dictionary(forKey: pins) as? [String: String] == ["desk.invalid:443": "desk"])
         precondition(RemoteKeyboardShortcuts.load(for: lab.connectionString, from: defaults)[.paste] == RemoteKeyboardAction.paste.defaultShortcut)
         precondition(launch().takeStartupDevice() == nil)
 
@@ -157,7 +176,9 @@ struct DeviceSelectionTests {
         manual.endConnectionAttempt()
         precondition(manual.beginConnectionAttempt())
         manual.endConnectionAttempt()
-        manual.forgetDevice(other)
+        await manual.forgetDevice(other).value
+        let allDeletes = await credentials.deleted
+        precondition(allDeletes == firstDeletes + ["auth-token other.invalid:443", "password other.invalid:443"])
         precondition(!manual.automaticallyConnects(to: desk))
         precondition(launch().takeStartupDevice() == nil)
 
