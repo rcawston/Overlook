@@ -211,7 +211,7 @@ struct VideoSurfaceView: View {
             setOCRMode(isOCRModeEnabled)
         }
         .onChange(of: isReconnecting) { _, reconnecting in
-            if reconnecting { inputManager.releaseExclusiveControl() }
+            if reconnecting { inputManager.releaseExclusiveControl(preservingPaste: true) }
         }
         .onDisappear {
             inputManager.releaseExclusiveControl()

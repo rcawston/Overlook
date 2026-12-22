@@ -65,8 +65,8 @@ class InputManager: ObservableObject {
 
     /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
     private var pasteKeymap: String?
-    @Published private(set) var isPasteInProgress = false
-    private var inputGeneration: UInt64 = 0
+    private var pasteTask: Task<Void, Never>?
+    var isPasteInProgress: Bool { pasteTask != nil }
     private var clipboardCapture = ClipboardShortcutCapture()
     private var shortcutConnection: String?
     /// The device answers a print request only after typing it (about 80 characters per second)
@@ -83,6 +83,13 @@ class InputManager: ObservableObject {
     @Published var isMouseCaptureEnabled = false
     /// Set once when a paste could not be delivered. The paste is never retried automatically.
     @Published var pasteErrorMessage: String?
+    /// Progress of the running paste, `nil` when none is running.
+    @Published private(set) var pasteProgress: PasteProgress?
+
+    struct PasteProgress: Equatable {
+        let typedCharacters: Int
+        let totalCharacters: Int
+    }
     @Published private(set) var remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load()
 
     enum TransportMode: String, CaseIterable {
@@ -125,7 +132,7 @@ class InputManager: ObservableObject {
             .filter { !$0 }
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    _ = self?.releaseHeldInput()
+                    _ = self?.releaseHeldInput(preservingPaste: true)
                 }
             }
     }
@@ -136,6 +143,10 @@ class InputManager: ObservableObject {
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         glkvmClient = client
+        if isNewClient {
+            // A paste belongs to the session it was started in.
+            cancelPaste()
+        }
         if isNewClient, !isSameDevice {
             // Every session starts in Control mode: on disconnect (no client) and on a connect
             // to another device. A new client for the same device, such as a re-login from
@@ -306,7 +317,7 @@ class InputManager: ObservableObject {
 
     func disconnectGLKVMWebSocket() {
         stopMouseMoveSender()
-        let release = releaseHeldInput()
+        let release = releaseHeldInput(preservingPaste: true)
         lastHIDTransition = nil
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
@@ -323,8 +334,9 @@ class InputManager: ObservableObject {
     /// forgets them. If there is no transport anymore, the tracking is only cleared.
     /// The returned task finishes once the releases were handed to the HID WebSocket.
     @discardableResult
-    func releaseHeldInput() -> Task<Void, Never>? {
-        inputGeneration &+= 1
+    func releaseHeldInput(preservingPaste: Bool = false) -> Task<Void, Never>? {
+        // A stream reconnect can release held keys without changing the HTTP session.
+        if !preservingPaste { cancelPaste() }
         clipboardCapture = ClipboardShortcutCapture()
         if let keyboard = exclusiveKeyboard {
             keyboard.stop()
@@ -401,6 +413,8 @@ class InputManager: ObservableObject {
         guard isViewOnly != viewOnly else { return }
         isViewOnly = viewOnly
         if viewOnly {
+            // No input may reach the remote in view-only mode, including a running paste.
+            cancelPaste()
             stopFullInputCapture()
         }
     }
@@ -431,8 +445,8 @@ class InputManager: ObservableObject {
         startFullInputCapture()
     }
 
-    func releaseExclusiveControl() {
-        if hasExclusiveControl { releaseHeldInput() }
+    func releaseExclusiveControl(preservingPaste: Bool = false) {
+        if hasExclusiveControl { releaseHeldInput(preservingPaste: preservingPaste) }
     }
 
     /// Handle the viewer's clipboard and release shortcuts before forwarding guest input.
@@ -462,7 +476,10 @@ class InputManager: ObservableObject {
     private func handleClipboardShortcut(_ event: NSEvent, in window: NSWindow?) -> Bool {
         switch clipboardCapture.action(type: event.type, keyCode: event.keyCode, flags: event.modifierFlags,
                                        isRepeat: event.type == .keyDown && event.isARepeat,
-                                       held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts) {
+                                       held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts,
+                                       isPasting: isPasteInProgress) {
+        case .cancelPaste:
+            cancelPaste()
         case .paste(let releases):
             if commandKeySentToRemote { clearPendingCommandKey() }
             for code in releases {
@@ -813,22 +830,36 @@ class InputManager: ObservableObject {
 
     private func pasteClipboardToRemote(in window: NSWindow, requiresCapture: Bool) {
         guard canTypeMacClipboard, let client = glkvmClient else { return }
-        let generation = inputGeneration
         let releases = lastHIDTransition
         let configuredKeymap = pasteKeymap
-        isPasteInProgress = true
-        Task { [weak self] in
+        startPaste(client: client, keymap: configuredKeymap, releases: releases, readText: {
+            NSPasteboard.general.string(forType: .string)
+        }, stillActive: { [weak self] in
+            guard let self else { return false }
+            return self.glkvmClient === client && self.canControlVideo &&
+                ExclusiveKeyboard.hasFocus(in: window) && (!requiresCapture || self.isKeyboardCaptureEnabled)
+        })
+    }
+
+    /// Keep the HTTP request in this task so cancellation also interrupts the active chunk.
+    func startPaste(client: GLKVMClient, keymap configuredKeymap: String?, releases: Task<Void, Never>?,
+                    readText: @escaping () -> String?, stillActive: @escaping () -> Bool) {
+        guard pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else { return }
+        pasteTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isPasteInProgress = false }
-            @MainActor func stillActive() -> Bool {
-                self.glkvmClient === client && self.inputGeneration == generation && self.canControlVideo &&
-                    ExclusiveKeyboard.hasFocus(in: window) && (!requiresCapture || self.isKeyboardCaptureEnabled)
+            defer {
+                // A cancelled task may unwind after another paste has already started.
+                if !Task.isCancelled {
+                    self.pasteTask = nil
+                    self.pasteProgress = nil
+                }
             }
-            // Leave the event tap promptly. Read plain text only for this explicit
-            // action, and let the remote modifier releases precede the HTTP print.
-            guard stillActive(), let text = NSPasteboard.general.string(forType: .string) else { return }
+            // Leave the event tap before reading plain text for this explicit action.
+            guard !Task.isCancelled, stillActive(), let text = readText() else { return }
             let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
+            let total = trimmed.count
+            self.pasteProgress = PasteProgress(typedCharacters: 0, totalCharacters: total)
             do {
                 let keymap: String?
                 if let configuredKeymap {
@@ -838,21 +869,37 @@ class InputManager: ObservableObject {
                 }
                 // The layout lookup can run while the shortcut modifiers are being released.
                 // Wait for their release before sending the first character.
+                try Task.checkCancellation()
                 await releases?.value
+                try Task.checkCancellation()
                 guard stillActive() else { return }
                 // Sequential, one request per chunk; the first failure stops the paste.
                 // limit 0 disables kvmd's default 1024 character cut-off.
+                var typedCharacters = 0
                 for chunk in Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength) {
-                    guard stillActive() else { return }
+                    try Task.checkCancellation()
                     try await client.hidPrint(text: chunk, keymap: keymap, limit: 0)
+                    try Task.checkCancellation()
+                    typedCharacters += chunk.count
+                    self.pasteProgress = PasteProgress(typedCharacters: typedCharacters, totalCharacters: total)
                 }
             } catch {
+                // A cancelled paste stops silently; the user or the session asked for it.
+                guard !Task.isCancelled else { return }
                 // Deliberately not retried, and no later chunk is sent:
                 // part of the text may already have been typed remotely.
-                guard stillActive() else { return }
                 self.pasteErrorMessage = "The clipboard text could not be sent to the remote computer. Some of it may already have been typed, so it was not retried. Check the connection and the remote keyboard layout in Settings."
             }
         }
+    }
+
+    /// Stops the running paste. Cancelling the request in flight makes the device stop typing;
+    /// text already typed stays. Nothing is retried and no error is shown.
+    func cancelPaste() {
+        guard let task = pasteTask else { return }
+        task.cancel()
+        pasteTask = nil
+        pasteProgress = nil
     }
 
     /// Splits text into consecutive chunks of at most `maxLength` characters (grapheme clusters,

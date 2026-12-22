@@ -20,7 +20,7 @@ Session tokens are stored in the macOS Keychain. Passwords are saved per device 
 
 #### Certificate pinning
 
-On the first successful HTTPS connection to a host and port, Overlook records the device certificate’s SHA-256 fingerprint. Subsequent API, keyboard and streaming connections to that address must present the same certificate. A different certificate opens **Device Certificate Changed** before credentials are sent. A firmware update or device reset can cause a change. Verify the fingerprint with the device before choosing **Trust New Certificate**. On a GLKVM with SSH access, the following command prints the device fingerprint.
+On the first successful HTTPS connection to a host and port, Overlook records the device certificate’s SHA-256 fingerprint. Subsequent API, keyboard and streaming connections to that address must present the same certificate. A different certificate opens **Device Certificate Changed** before credentials are sent. An open session to that address closes immediately, including when you choose **Cancel**. A firmware update or device reset can cause a change. Verify the fingerprint with the device before choosing **Trust New Certificate**. On a GLKVM with SSH access, the following command prints the device fingerprint.
 
 ```sh
 openssl x509 -in /etc/kvmd/user/ssl/server.crt -noout -fingerprint -sha256
@@ -30,7 +30,7 @@ The dialog shows the first and last four bytes of the fingerprint. Forgetting a 
 
 ## Control the remote computer
 
-Exclusive keyboard capture is on by default. Click the video to pass keys including **⌘Space**, **⌘Tab**, **⌘Q** and bare Escape to the remote. Press **Control + Shift + Escape** or click **Release** to return to the Mac. The viewer always shows your selected shortcut. Under **Settings → Keyboard**, use **Return to this Mac** to change it, or **Capture frame color** to choose a color and opacity.
+Exclusive keyboard capture is on by default. Click the video to pass keys including **⌘Space**, **⌘Tab**, **⌘Q** and bare Escape to the remote. During a paste, bare Escape cancels the transfer. Press **Control + Shift + Escape** or click **Release** to return to the Mac. The viewer always shows your selected shortcut. Under **Settings → Keyboard**, use **Return to this Mac** to change it, or **Capture frame color** to choose a color and opacity.
 
 macOS requires **System Settings → Privacy & Security → Accessibility** for exclusive capture. Enable the installed copy of Overlook, then click the video again. Standard controls are available by turning off **Exclusive keyboard capture**. Losing focus, opening a panel or disconnecting releases captured input.
 
@@ -42,7 +42,9 @@ macOS requires **System Settings → Privacy & Security → Accessibility** for 
 | Send Mac text to the remote | Use **⇧⌘V** during keyboard capture or choose **Clipboard → Type Mac Clipboard on Remote**. Focus the destination field first. |
 | Copy visible remote text to the Mac | Choose **Clipboard → Copy Screen Text to Mac…**. Click a small region or drag a rectangle, review the recognized text and choose **Copy All**. |
 
-Transfers from the Mac type plain text through the KVM. The remote clipboard keeps its contents. Leading and trailing whitespace is trimmed. Internal line breaks act like Return, including in a terminal. Long text is sent in consecutive chunks of up to 500 characters. Releasing exclusive control stops subsequent chunks. Text already handed to the device can finish typing.
+Transfers from the Mac type plain text through the KVM. The remote clipboard keeps its contents. Leading and trailing whitespace is trimmed. Internal line breaks act like Return, including in a terminal. Long text is sent in consecutive chunks of up to 500 characters.
+
+Press **Escape** without modifiers or click **Cancel** on the progress bar to stop typing, even within a chunk. The progress bar appears after a short delay. It stays hidden in Clean View, where Escape still works. Releasing control, entering View Only, disconnecting, or signing in again also cancels the paste. A video reconnect within the same session can continue the paste. Text already typed remains on the remote. Canceling is silent and sends no further chunks.
 
 If symbols or letters come out wrong, select the remote keyboard layout under **Settings → Keyboard → Paste layout**. **Automatic** uses the KVM keymap. Selecting a layout can skip a network request on each paste.
 

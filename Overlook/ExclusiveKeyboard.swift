@@ -98,6 +98,7 @@ struct ClipboardShortcutCapture {
         case forward
         case consume
         case paste(release: [UInt16])
+        case cancelPaste
         case selectText
     }
 
@@ -112,7 +113,8 @@ struct ClipboardShortcutCapture {
     }
 
     mutating func action(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags,
-                         isRepeat: Bool, held: [UInt16], shortcuts: RemoteKeyboardShortcuts) -> Action {
+                         isRepeat: Bool, held: [UInt16], shortcuts: RemoteKeyboardShortcuts,
+                         isPasting: Bool = false) -> Action {
         if type == .flagsChanged, let index = suspendedModifiers.firstIndex(of: keyCode) {
             suspendedModifiers.remove(at: index)
             return .consume
@@ -121,6 +123,12 @@ struct ClipboardShortcutCapture {
         guard type == .keyDown else { return .forward }
         if isRepeat { return consumedKeys.contains(keyCode) ? .consume : .forward }
         consumedKeys.remove(keyCode)
+        if isPasting, keyCode == UInt16(kVK_Escape),
+           flags.intersection([.command, .shift, .option, .control, .function]).isEmpty {
+            // Swallow repeats and the matching release even after the task has stopped.
+            if !held.contains(keyCode) { consumedKeys.insert(keyCode) }
+            return .cancelPaste
+        }
         guard !held.contains(keyCode), let action = shortcuts.action(forKeyCode: keyCode, modifiers: flags),
               action.isClipboardAction else { return .forward }
         consumedKeys.insert(keyCode)

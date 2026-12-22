@@ -144,6 +144,8 @@ struct ContentView: View {
                 }
             }
 
+            PasteProgressIndicator(isCleanView: isCleanView)
+
             if showingConnections {
                 if isConnected {
                     Color.black.opacity(0.18)
@@ -235,7 +237,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: recoverySignal, initial: true) { _, signal in
-            if signal.interrupted { inputManager.releaseExclusiveControl() }
+            if signal.interrupted { inputManager.releaseExclusiveControl(preservingPaste: true) }
             let client = kvmDeviceManager.glkvmClient
             let device = kvmDeviceManager.connectedDevice
             sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
@@ -612,7 +614,12 @@ struct ContentView: View {
  #endif
             } catch let mismatch as DeviceCertificateMismatch {
                 await MainActor.run {
-                    isConnected = false
+                    // The certificate at this address can no longer be trusted: end a session that
+                    // is still open to it (e.g. from Reconnect), as Disconnect does. A session to
+                    // another device stays.
+                    if let connected = kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
+                        endSession()
+                    }
                     pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
                 }
             } catch {
@@ -743,22 +750,27 @@ struct ContentView: View {
 
     private func toggleConnection() {
         if isConnected {
-            sessionRecovery.stop()
-            webRTCManager.disconnect(endingSession: true)
-
-            let client = kvmDeviceManager.glkvmClient
-            Task {
-                try? await client?.setHidConnected(false)
-            }
-
-            kvmDeviceManager.disconnectFromDevice()
-            inputManager.setGLKVMClient(nil)
-            inputManager.stopFullInputCapture()
-            isConnected = false
-            showingConnections = true
+            endSession()
         } else if let device = selectedDevice {
             connectToDevice(device)
         }
+    }
+
+    /// Closes the current session completely: video, HID, the device client and input capture.
+    private func endSession() {
+        sessionRecovery.stop()
+        webRTCManager.disconnect(endingSession: true)
+
+        let client = kvmDeviceManager.glkvmClient
+        Task {
+            try? await client?.setHidConnected(false)
+        }
+
+        kvmDeviceManager.disconnectFromDevice()
+        inputManager.setGLKVMClient(nil)
+        inputManager.stopFullInputCapture()
+        isConnected = false
+        showingConnections = true
     }
     
     private var hasViewerOverlay: Bool {
@@ -905,6 +917,60 @@ private struct CertificateChangeAlert: ViewModifier {
             }
         } message: { pending in
             Text(pending.mismatch.warningMessage)
+        }
+    }
+}
+
+/// Shows the running paste with a Cancel button. It appears after a short delay, so a short
+/// paste that finishes quickly does not flash it.
+private struct PasteProgressIndicator: View {
+    @EnvironmentObject var inputManager: InputManager
+    let isCleanView: Bool
+
+    @State private var isShown = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            if let progress = inputManager.pasteProgress {
+                HStack(spacing: 10) {
+                    ProgressView(
+                        value: Double(progress.typedCharacters),
+                        total: Double(max(progress.totalCharacters, 1))
+                    )
+                    .frame(width: 120)
+
+                    Text("Pasting \(progress.typedCharacters.formatted()) of \(progress.totalCharacters.formatted()) characters")
+                        .font(.callout)
+                        .monospacedDigit()
+
+                    Button("Cancel") {
+                        inputManager.cancelPaste()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Stop typing the clipboard on the remote (Esc)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 12)
+                // Keep Escape available for a menu paste without keyboard capture.
+                .opacity(isShown && !isCleanView ? 1 : 0)
+                .allowsHitTesting(isShown && !isCleanView)
+                .accessibilityHidden(!isShown || isCleanView)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: inputManager.pasteProgress == nil) {
+            isShown = false
+            guard inputManager.pasteProgress != nil else { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isShown = true
+            }
         }
     }
 }

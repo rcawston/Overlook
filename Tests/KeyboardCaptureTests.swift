@@ -18,6 +18,18 @@ struct KeyboardCaptureTests {
                    held: [UInt16] = []) -> ClipboardShortcutCapture.Action {
             capture.action(type: type, keyCode: key, flags: flags, isRepeat: repeated, held: held, shortcuts: bindings)
         }
+        let escape = UInt16(kVK_Escape)
+        func escapeAction(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = [],
+                          pasting: Bool, repeated: Bool = false) -> ClipboardShortcutCapture.Action {
+            capture.action(type: type, keyCode: escape, flags: flags, isRepeat: repeated,
+                           held: [], shortcuts: bindings, isPasting: pasting)
+        }
+        precondition(escapeAction(.keyDown, pasting: false) == .forward)
+        precondition(escapeAction(.keyDown, [.control, .shift], pasting: true) == .forward)
+        precondition(escapeAction(.keyDown, pasting: true) == .cancelPaste)
+        precondition(escapeAction(.keyDown, pasting: false, repeated: true) == .consume)
+        precondition(escapeAction(.keyUp, pasting: false) == .consume)
+        precondition(escapeAction(.keyDown, pasting: false) == .forward)
         for key in [c, v] {
             for flags: NSEvent.ModifierFlags in [.command, .control, [.control, .shift], [.control, .command]] {
                 precondition(bindings.action(forKeyCode: key, modifiers: flags) == nil)

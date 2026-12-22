@@ -1,6 +1,8 @@
 # Overlook
 
-Overlook is a native macOS viewer for GL.iNet Comet KVMs. I built this fork for **exclusive keyboard capture**. I wanted to keep **⌘Space** bound to Raycast on my Mac and send those same keys to my remote Linux desktop whenever I clicked into the viewer. [Ross Cawston’s original Overlook](https://github.com/rcawston/Overlook)
+[![Xcode - Build](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml/badge.svg)](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml)
+
+Overlook is a native macOS remote console for GL.iNet Comet and GLKVM devices. It streams video over WebRTC and sends keyboard and mouse input through the KVM. You can use it over a local network or VPN, even at a login screen or in the BIOS.
 
 **Click the live video to give the remote computer your keyboard and mouse.** Press **Control + Shift + Escape** (the default) to return to your Mac.
 
@@ -8,13 +10,13 @@ Overlook is a native macOS viewer for GL.iNet Comet KVMs. I built this fork for 
 
 ## How exclusive keyboard capture works
 
-While the colored frame is visible, the remote computer receives your key presses, releases and modifiers. That includes shortcuts macOS usually handles, such as **⌘Space**, **⌘Tab** and **⌘Q**, as well as plain **Escape**. The remote operating system decides what those keys do. The same setup works with your MacBook keyboard or an external keyboard.
+While the colored frame is visible, the remote computer receives your key presses, releases and modifiers. That includes shortcuts macOS usually handles, such as **⌘Space**, **⌘Tab** and **⌘Q**, as well as plain **Escape** when no paste is running. The remote operating system decides what those keys do. The same setup works with your MacBook keyboard or an external keyboard.
 
 The viewer shows your chosen release shortcut. You can also click **Release** or switch away from the viewer to return control to the Mac. In **Settings → Keyboard**, choose a different release shortcut or change the frame’s color and opacity.
 
-By default, **⇧⌘V** types your Mac clipboard on the remote. To keep only the release shortcut local during capture, clear the text-transfer shortcuts in **Settings → Shortcuts → Clipboard**. Both transfers are still available from the viewer’s Clipboard menu.
+By default, **⇧⌘V** types your Mac clipboard on the remote. Press **Escape** to stop a running paste. To turn off the local text-transfer shortcuts, clear them in **Settings → Shortcuts → Clipboard**. Both transfers are still available from the viewer’s Clipboard menu.
 
-## What this fork adds
+## Viewer controls
 
 | Feature | What you can do |
 | --- | --- |
@@ -25,7 +27,11 @@ By default, **⇧⌘V** types your Mac clipboard on the remote. To keep only the
 | Virtual Media | Move files through the KVM’s USB storage or mount a disk image as a read-only CD/DVD on the remote PC. |
 | PC power | With a GL-ATXPC board connected, use one click to press Power, restart the PC, or force it off. |
 
-The original project provides WebRTC streaming, keyboard and mouse input, typed paste, on-device OCR, Clean View, View Only, and Keychain integration. This fork adds the controls and workflows above. [Upstream README](https://github.com/rcawston/Overlook#readme)
+Use **Clean View** to hide the toolbar and title bar. Switch to **View Only** to watch the remote desktop without sending input. You can still select visible text using [on-device OCR](docs/guide.md#copy-and-paste).
+
+## Device trust
+
+Overlook stores session tokens and any password you choose to remember in the macOS Keychain. On the first successful HTTPS connection, it remembers the device certificate for that address and port. If the certificate changes, Overlook closes any open session to that address. Verify the fingerprint before trusting a replacement. [Sign-in and certificate pinning](docs/guide.md#certificate-pinning)
 
 ## Build and connect
 
@@ -39,7 +45,7 @@ To build a personal installer for an Apple silicon or Intel Mac, run the followi
 bash scripts/package-local.sh
 ```
 
-The script verifies the app and embedded framework, then prints the location of the DMG in `.build/`. Open the DMG and drag **Overlook** to **Applications**. The personal build uses ad hoc signing, has no Apple notarization, and shares the original app’s bundle identifier. Replacing an installed copy can prompt macOS to request Accessibility or Keychain approval again. Ross’s published downloads contain the upstream edition. [Official upstream releases](https://github.com/rcawston/Overlook/releases)
+The script verifies the app and embedded framework, then prints the location of the DMG in `.build/`. Open the DMG and drag **Overlook** to **Applications**. The personal build uses ad hoc signing and has no Apple notarization. Replacing an installed copy can prompt macOS to request Accessibility or Keychain approval again. [Overlook releases](https://github.com/rcawston/Overlook/releases)
 
 ## Keyboard and clipboard
 
@@ -50,6 +56,12 @@ The script verifies the app and embedded framework, then prints the location of 
 | From the remote screen onto the Mac | **Clipboard → Copy Screen Text to Mac…**. Select visible text and choose **Copy All**. OCR runs on the Mac and also works in View Only. |
 
 Change or clear either transfer shortcut in **Settings → Shortcuts → Clipboard**. Change the release shortcut in **Settings → Keyboard → Return to this Mac**.
+
+### Cancel a running paste
+
+Press **Escape** without modifiers, or click **Cancel** on the progress bar. The bar appears after a short delay and stays hidden in Clean View, where Escape still works. Cancel stops the active request and skips the remaining text. Text already typed stays on the remote. Overlook never retries a paste automatically.
+
+Switching to View Only, disconnecting, or signing in again also cancels a paste. Reconnecting just the video stream keeps the same session.
 
 ## Screenshots
 
@@ -77,4 +89,4 @@ The pictured configuration is a Mac connected to a GL.iNet KVM displaying an Oma
 
 ## License
 
-Copyright © 2026 Ross Cawston. Modified by Daniel Martuszewski on December 11, 2026. Overlook and this fork are licensed under the GNU General Public License v3.0. [License](LICENSE.MD)
+Copyright © 2026 Ross Cawston. Overlook is licensed under the [GNU General Public License v3.0](LICENSE.MD).
