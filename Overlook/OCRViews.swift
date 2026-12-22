@@ -71,8 +71,8 @@ struct OCRResultView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Text("Recognized Text")
-                .font(.headline)
+            SheetHeading(title: "Recognized Text", symbol: "text.viewfinder",
+                         detail: "Select a passage or copy all the text to this Mac.")
 
             ScrollView {
                 Text(selectedText)
@@ -81,23 +81,22 @@ struct OCRResultView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .frame(height: 200)
+            .frame(height: 218)
             .background(Color(NSColor.textBackgroundColor))
             .cornerRadius(8)
 
             HStack {
-                Button("Copy") {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Copy All") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(selectedText, forType: .string)
                     dismiss()
                 }
-
-                Button("Close") {
-                    dismiss()
-                }
+                .keyboardShortcut(.defaultAction).disabled(selectedText.isEmpty)
             }
         }
-        .padding()
-        .frame(width: 400, height: 300)
+        .padding(24)
+        .frame(width: 520)
     }
 }

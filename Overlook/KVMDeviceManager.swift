@@ -8,6 +8,9 @@ import Security
 final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var availableDevices: [KVMDevice] = []
     @Published var connectedDevice: KVMDevice?
+    @Published private var connectionAttempt: UUID?
+    var isStartingConnection: Bool { connectionAttempt != nil }
+    @Published private(set) var automaticConnectionAddress: String?
     @Published var glkvmClient: GLKVMClient?
     @Published var isScanning = false
     @Published var scanProgress: Double = 0.0
@@ -34,6 +37,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     ]
 
     private static let savedDevicesKey = "overlook.saved_devices.v1"
+    private static let automaticConnectionKey = "overlook.connectOnLaunch.v1"
+    private var didCheckStartupConnection = false
 
     private struct PersistedDevice: Codable, Hashable {
         let host: String
@@ -45,16 +50,31 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         var authToken: String
         let capabilities: Set<KVMCapability>
         // Optional so records saved before this setting existed still decode (as Automatic).
-        let pasteKeymap: String?
+        var pasteKeymap: String?
+        var customName: String?
     }
     
-    override init() {
+    private let deviceDefaults: UserDefaults
+
+    private let credentials: any DeviceCredentialStoring
+
+    init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring) {
+        self.deviceDefaults = deviceDefaults
+        self.credentials = credentials
         super.init()
-        setupNetworkMonitoring()
         loadPersistedDevices()
+        if let address = deviceDefaults.string(forKey: Self.automaticConnectionKey), !address.isEmpty {
+            automaticConnectionAddress = address
+        }
+        applySingleDeviceDefaultIfNeeded()
+    }
+
+    override convenience init() {
+        self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore())
+        setupNetworkMonitoring()
         migratePlaintextTokens()
         Task {
-            savedPasswordDeviceKeys = await Task.detached(operation: { DeviceCredentialStore.accounts(of: .password) }).value
+            savedPasswordDeviceKeys = await credentials.accounts(of: .password)
         }
     }
     
@@ -110,17 +130,14 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 
                 // Collect results
                 var allDevices: [KVMDevice] = []
-                let pinnedDevices = await MainActor.run {
-                    self.availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
-                }
-
                 for await devices in group {
                     allDevices.append(contentsOf: devices)
 
                     let uniqueDevices = self.removeDuplicates(from: allDevices)
                     await MainActor.run {
+                        let pinnedDevices = self.availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
                         let combined = self.removeDuplicates(from: pinnedDevices + uniqueDevices)
-                        self.availableDevices = combined.sorted { $0.name < $1.name }
+                        self.availableDevices = combined.sorted { $0.displayName < $1.displayName }
                     }
                 }
 
@@ -575,7 +592,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         var seenHosts: Set<String> = []
         
         for device in devices {
-            let hostKey = "\(device.host):\(device.port)"
+            let hostKey = device.connectionString.lowercased()
             if !seenHosts.contains(hostKey) {
                 seenHosts.insert(hostKey)
                 uniqueDevices.append(device)
@@ -586,7 +603,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
     
     @discardableResult
-    func addManualDevice(host: String, port: Int, type: KVMDeviceType, authToken: String = "") -> KVMDevice {
+    func addManualDevice(host: String, port: Int, type: KVMDeviceType, authToken: String = "", customName: String? = nil) -> KVMDevice {
+        let name = KVMDevice.normalizedName(customName)
+        if authToken.isEmpty, let saved = availableDevices.first(where: { $0.id.hasPrefix("saved-") && $0.matches(host: host, port: port) }) {
+            return name.map { renameDevice(saved, to: $0) } ?? saved
+        }
         let device = KVMDevice(
             id: "manual-\(UUID().uuidString)",
             name: "Manual KVM @ \(host):\(port)",
@@ -594,42 +615,137 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             port: port,
             type: type,
             authToken: authToken,
-            capabilities: [.videoStreaming, .keyboardInput, .mouseInput]
+            capabilities: [.videoStreaming, .keyboardInput, .mouseInput],
+            customName: name
         )
         
         availableDevices.append(device)
         return device
     }
     
+    @discardableResult
+    func saveManualDevice(host: String, port: Int, customName: String? = nil) -> KVMDevice {
+        let matches = availableDevices.filter { $0.matches(host: host, port: port) }
+        let device = matches.first(where: { $0.id.hasPrefix("saved-") }) ?? matches.first
+            ?? addManualDevice(host: host, port: port, type: .glinetComet)
+        if let name = KVMDevice.normalizedName(customName) { return renameDevice(device, to: name) }
+        return device.id.hasPrefix("saved-") ? device : persistDevice(device)
+    }
+
+    @discardableResult
+    func renameDevice(_ device: KVMDevice, to name: String) -> KVMDevice {
+        let matches = availableDevices.filter { $0.matches(host: device.host, port: device.port) }
+        let latest = matches.first(where: { $0.id.hasPrefix("saved-") }) ?? matches.first ?? device
+        if latest.id.hasPrefix("saved-"), latest.customName == KVMDevice.normalizedName(name) { return latest }
+        let saved = persistDevice(latest, renameTo: name)
+        if connectedDevice?.matches(host: saved.host, port: saved.port) == true {
+            connectedDevice?.customName = saved.customName
+        }
+        return saved
+    }
+
+    func automaticallyConnects(to device: KVMDevice) -> Bool {
+        automaticConnectionAddress == device.connectionString.lowercased()
+    }
+
+    func setAutomaticConnection(to device: KVMDevice?) {
+        guard let device else {
+            rememberAutomaticConnection(nil)
+            return
+        }
+        guard let current = availableDevices.first(where: { $0.matches(host: device.host, port: device.port) }) else { return }
+        let saved = current.id.hasPrefix("saved-") ? current : persistDevice(current)
+        rememberAutomaticConnection(saved)
+    }
+
+    private func rememberAutomaticConnection(_ device: KVMDevice?) {
+        let address = device?.connectionString.lowercased()
+        // An empty value is an explicit opt-out. A missing value belongs to a new or older installation.
+        deviceDefaults.set(address ?? "", forKey: Self.automaticConnectionKey)
+        automaticConnectionAddress = address
+    }
+
+    private func applySingleDeviceDefaultIfNeeded() {
+        guard deviceDefaults.object(forKey: Self.automaticConnectionKey) == nil else { return }
+        let saved = availableDevices.filter { $0.id.hasPrefix("saved-") }
+        guard !saved.isEmpty else { return }
+        rememberAutomaticConnection(saved.count == 1 ? saved[0] : nil)
+    }
+
+    func takeStartupDevice() -> KVMDevice? {
+        guard !didCheckStartupConnection else { return nil }
+        didCheckStartupConnection = true
+        guard connectedDevice == nil else { return nil }
+        return availableDevices.first { $0.id.hasPrefix("saved-") && automaticallyConnects(to: $0) }
+    }
+
+    /// Startup, window and menu-bar connections all acquire the same slot. A late
+    /// completion must never clear the slot belonging to a newer connection.
+    func beginConnectionAttempt() -> UUID? {
+        guard !isStartingConnection else { return nil }
+        didCheckStartupConnection = true
+        let attempt = UUID()
+        connectionAttempt = attempt
+        return attempt
+    }
+
+    func isCurrentAttempt(_ attempt: UUID) -> Bool {
+        !Task.isCancelled && connectionAttempt == attempt
+    }
+
+    private func checkAttempt(_ attempt: UUID) throws {
+        guard isCurrentAttempt(attempt) else { throw CancellationError() }
+    }
+
+    func endConnectionAttempt(_ attempt: UUID) {
+        if connectionAttempt == attempt { connectionAttempt = nil }
+    }
+
+    /// The API session is already visible while the HID request is outstanding.
+    /// Disconnect or a replacement client must prevent both video and audio startup.
+    func finishConnection(to device: KVMDevice, attempt: UUID,
+                          prepareInput: (GLKVMClient) -> Void,
+                          startStream: @MainActor () async throws -> Void) async throws {
+        guard isCurrentAttempt(attempt), connectedDevice?.id == device.id, let client = glkvmClient else { return }
+        prepareInput(client)
+        try? await client.setHidConnected(true)
+        guard isCurrentAttempt(attempt), connectedDevice?.id == device.id, glkvmClient === client else { return }
+        try await startStream()
+    }
+
     func removeDevice(_ device: KVMDevice) {
         availableDevices.removeAll { $0.id == device.id }
         
         if connectedDevice?.id == device.id {
-            connectedDevice = nil
+            disconnectFromDevice()
         }
     }
 
-    func forgetDevice(_ device: KVMDevice) {
+    @discardableResult
+    func forgetDevice(_ device: KVMDevice) -> Task<Void, Never> {
         let host = device.host
         let port = device.port
 
         var current = readPersistedDevices()
         current.removeAll { $0.host == host && $0.port == port }
+        if automaticallyConnects(to: device) { rememberAutomaticConnection(nil) }
         writePersistedDevices(current)
+        deviceDefaults.removeObject(forKey: device.audioPreferenceKey)
+        deviceDefaults.removeObject(forKey: RemoteKeyboardShortcuts.connectionKey(device.connectionString))
 
         let key = credentialKey(host: host, port: port)
-        Task.detached {
-            DeviceCredentialStore.delete(.authToken, account: key)
-            DeviceCredentialStore.delete(.password, account: key)
+        let deletion = Task { [credentials] in
+            await credentials.delete(.authToken, account: key)
+            await credentials.delete(.password, account: key)
         }
         savedPasswordDeviceKeys.remove(key)
-        DeviceCertificatePins.removePin(host: host, port: port)
+        DeviceCertificatePins.removePin(host: host, port: port, from: deviceDefaults)
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
         if connectedDevice?.host == host, connectedDevice?.port == port {
-            connectedDevice = nil
-            glkvmClient = nil
+            disconnectFromDevice()
         }
+        return deletion
     }
     
     func hasSavedPassword(for device: KVMDevice) -> Bool {
@@ -641,23 +757,25 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     func savedPassword(for device: KVMDevice) async -> String? {
         guard hasSavedPassword(for: device) else { return nil }
         let key = credentialKey(host: device.host, port: device.port)
-        return await Task.detached(operation: { DeviceCredentialStore.read(.password, account: key) }).value
+        return await credentials.read(.password, account: key)
     }
 
     func forgetSavedPassword(for device: KVMDevice) {
         let key = credentialKey(host: device.host, port: device.port)
         savedPasswordDeviceKeys.remove(key)
-        Task.detached {
-            DeviceCredentialStore.delete(.password, account: key)
+        Task { [credentials] in
+            await credentials.delete(.password, account: key)
         }
     }
 
     /// `rememberPassword` applies only after a successful login with `password`:
     /// `true` saves it in the Keychain, `false` removes a saved one, `nil` changes nothing.
     @discardableResult
-    func connectToDevice(_ device: KVMDevice, authToken: String? = nil, password: String? = nil, rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
-        // Validate device connection
+    func connectToDevice(_ device: KVMDevice, attempt: UUID, authToken: String? = nil, password: String? = nil,
+                         rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
+        try checkAttempt(attempt)
         let isValid = try await validateDeviceConnection(device)
+        try checkAttempt(attempt)
         guard isValid else {
             throw KVMError.connectionFailed
         }
@@ -670,7 +788,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
             // Update in available devices
             if let index = availableDevices.firstIndex(where: { $0.id == device.id }) {
-                availableDevices[index] = updatedDevice
+                availableDevices[index].authToken = token
             }
 
             finalDevice = updatedDevice
@@ -678,12 +796,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             finalDevice = device
             if finalDevice.authToken.isEmpty {
                 let key = credentialKey(host: device.host, port: device.port)
-                if let storedToken = await Task.detached(operation: { DeviceCredentialStore.read(.authToken, account: key) }).value {
+                if let storedToken = await credentials.read(.authToken, account: key) {
                     finalDevice.authToken = storedToken
                 }
             }
         }
 
+        try checkAttempt(attempt)
         guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true) else {
             throw KVMError.connectionFailed
         }
@@ -694,23 +813,27 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             // Stopped during the TLS handshake: no token was sent, and no password must be.
             throw mismatch
         } catch {
+            try checkAttempt(attempt)
             if let password, !password.isEmpty {
                 let token: String
                 do {
                     token = try await client.authLogin(user: user, password: password)
                 } catch GLKVMClient.ClientError.httpError(let statusCode, _) where statusCode < 500 {
+                    try checkAttempt(attempt)
                     await forgetSavedPassword(ifEqualTo: password, for: finalDevice)
                     throw KVMError.passwordRejected
                 }
+                try checkAttempt(attempt)
                 client.authToken = token
                 if let rememberPassword {
                     await updateSavedPassword(password, remember: rememberPassword, for: finalDevice)
+                    try checkAttempt(attempt)
                 }
 
                 var updated = finalDevice
                 updated.authToken = token
                 if let index = availableDevices.firstIndex(where: { $0.id == updated.id }) {
-                    availableDevices[index] = updated
+                    availableDevices[index].authToken = token
                 }
                 finalDevice = updated
             } else {
@@ -718,6 +841,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
 
+        try checkAttempt(attempt)
         // Trust on first use: pin the certificate of the first successful connection.
         if DeviceCertificatePins.pin(host: finalDevice.host, port: finalDevice.port) == nil,
            let fingerprint = client.serverCertificateFingerprint {
@@ -725,7 +849,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         let tokenInKeychain = await storeToken(of: finalDevice)
-        let persisted = persistDevice(finalDevice, tokenInKeychain: tokenInKeychain)
+        try checkAttempt(attempt)
+        let persisted = persistDevice(finalDevice, pendingToken: tokenInKeychain ? "" : finalDevice.authToken)
         connectedDevice = persisted
         glkvmClient = client
         return persisted
@@ -740,12 +865,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private func updateSavedPassword(_ password: String, remember: Bool, for device: KVMDevice) async {
         let key = credentialKey(host: device.host, port: device.port)
         if remember {
-            if await Task.detached(operation: { DeviceCredentialStore.save(password, as: .password, account: key) }).value {
+            if await credentials.save(password, as: .password, account: key) {
                 savedPasswordDeviceKeys.insert(key)
             }
         } else if savedPasswordDeviceKeys.contains(key) {
             savedPasswordDeviceKeys.remove(key)
-            await Task.detached(operation: { DeviceCredentialStore.delete(.password, account: key) }).value
+            await credentials.delete(.password, account: key)
         }
     }
 
@@ -761,13 +886,22 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let token = device.authToken
         guard !token.isEmpty else { return true }
         let key = credentialKey(host: device.host, port: device.port)
-        return await Task.detached(operation: { DeviceCredentialStore.save(token, as: .authToken, account: key) }).value
+        return await credentials.save(token, as: .authToken, account: key)
     }
 
-    private func persistDevice(_ device: KVMDevice, tokenInKeychain: Bool) -> KVMDevice {
+    private func persistDevice(_ device: KVMDevice, pendingToken: String? = nil, renameTo newName: String? = nil) -> KVMDevice {
         var current = readPersistedDevices()
-        // A freshly discovered entry for a saved host has no paste layout yet; keep the saved one.
-        let existingRecord = current.first(where: { $0.host == device.host && $0.port == device.port })
+        let recordIndex = current.firstIndex { $0.host == device.host && $0.port == device.port }
+        let existingRecord = recordIndex.map { current[$0] }
+        // A reconnect may finish with an older snapshot after a rename or a reset to the automatic name.
+        let customName: String?
+        if let newName {
+            customName = KVMDevice.normalizedName(newName)
+        } else if let existingRecord {
+            customName = existingRecord.customName
+        } else {
+            customName = device.customName
+        }
         let record = PersistedDevice(
             host: device.host,
             port: device.port,
@@ -775,12 +909,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             type: device.type,
             // If the Keychain write failed, keep the token here so it is not lost;
             // the migration at the next launch moves it.
-            authToken: tokenInKeychain ? "" : device.authToken,
+            authToken: pendingToken ?? existingRecord?.authToken ?? "",
             capabilities: device.capabilities,
-            pasteKeymap: device.pasteKeymap ?? existingRecord?.pasteKeymap
+            pasteKeymap: device.pasteKeymap ?? existingRecord?.pasteKeymap,
+            customName: customName
         )
 
-        if let index = current.firstIndex(where: { $0.host == device.host && $0.port == device.port }) {
+        if let index = recordIndex {
             current[index] = record
         } else {
             current.append(record)
@@ -790,10 +925,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         var saved = device
         saved.id = savedDeviceId(host: device.host, port: device.port)
         saved.pasteKeymap = record.pasteKeymap
+        saved.customName = record.customName
 
-        availableDevices.removeAll { $0.host == device.host && $0.port == device.port }
-        availableDevices.append(saved)
-        availableDevices = removeDuplicates(from: availableDevices).sorted { $0.name < $1.name }
+        let others = availableDevices.filter { !$0.matches(host: saved.host, port: saved.port) }
+        availableDevices = removeDuplicates(from: others + [saved]).sorted { $0.displayName < $1.displayName }
+        applySingleDeviceDefaultIfNeeded()
         return saved
     }
 
@@ -810,10 +946,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 type: record.type,
                 authToken: record.authToken,
                 capabilities: record.capabilities,
-                pasteKeymap: record.pasteKeymap
+                pasteKeymap: record.pasteKeymap,
+                customName: record.customName
             )
         }
-        availableDevices = removeDuplicates(from: devices).sorted { $0.name < $1.name }
+        availableDevices = removeDuplicates(from: devices).sorted { $0.displayName < $1.displayName }
     }
 
     /// Earlier versions stored tokens in plain text in UserDefaults. Moves them to the Keychain
@@ -826,9 +963,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         guard !pending.isEmpty else { return }
 
         Task {
-            let migrated = await Task.detached(operation: {
-                pending.filter { DeviceCredentialStore.save($0.token, as: .authToken, account: $0.key) }
-            }).value
+            var migrated: [(key: String, token: String)] = []
+            for item in pending {
+                if await credentials.save(item.token, as: .authToken, account: item.key) {
+                    migrated.append(item)
+                }
+            }
             guard !migrated.isEmpty else { return }
 
             var current = readPersistedDevices()
@@ -854,16 +994,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         var current = readPersistedDevices()
         if let index = current.firstIndex(where: { $0.host == host && $0.port == port }) {
-            let record = current[index]
-            current[index] = PersistedDevice(
-                host: record.host,
-                port: record.port,
-                name: record.name,
-                type: record.type,
-                authToken: record.authToken,
-                capabilities: record.capabilities,
-                pasteKeymap: keymap
-            )
+            current[index].pasteKeymap = keymap
             writePersistedDevices(current)
         }
 
@@ -885,13 +1016,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
 
     private func readPersistedDevices() -> [PersistedDevice] {
-        guard let data = UserDefaults.standard.data(forKey: Self.savedDevicesKey) else { return [] }
+        guard let data = deviceDefaults.data(forKey: Self.savedDevicesKey) else { return [] }
         return (try? JSONDecoder().decode([PersistedDevice].self, from: data)) ?? []
     }
 
     private func writePersistedDevices(_ devices: [PersistedDevice]) {
         guard let data = try? JSONEncoder().encode(devices) else { return }
-        UserDefaults.standard.set(data, forKey: Self.savedDevicesKey)
+        deviceDefaults.set(data, forKey: Self.savedDevicesKey)
     }
     
     private func validateDeviceConnection(_ device: KVMDevice) async throws -> Bool {
@@ -945,6 +1076,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
     
     func disconnectFromDevice() {
+        connectionAttempt = nil
+        didCheckStartupConnection = true
         connectedDevice = nil
         glkvmClient = nil
     }
@@ -967,10 +1100,34 @@ struct KVMDevice: Identifiable, Codable {
     let capabilities: Set<KVMCapability>
     /// Keyboard layout (kvmd keymap name) used to type pasted text; `nil` uses the device's keymap.
     var pasteKeymap: String? = nil
+    var customName: String? = nil
+    var displayName: String { customName ?? name }
+
+    static func normalizedName(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let name = text.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    func matches(host: String, port: Int) -> Bool {
+        self.port == port && self.host.caseInsensitiveCompare(host) == .orderedSame
+    }
+
+    /// Resolve against the live list so the picker and its actions always use the
+    /// same device. Discovery and saving can give the same endpoint a new ID.
+    static func selection(in devices: [KVMDevice], preferring choice: KVMDevice?) -> KVMDevice? {
+        guard let choice else { return devices.first }
+        return devices.first { $0.id == choice.id }
+            ?? devices.first { $0.matches(host: choice.host, port: choice.port) }
+            ?? devices.first
+    }
     
     var connectionString: String {
         return "\(host):\(port)"
     }
+
+    var audioPreferenceKey: String { "overlook.audio.connection.v1.\(connectionString.lowercased())" }
 
     var httpScheme: String {
         GLKVMClient.defaultHTTPScheme(for: port)
@@ -996,6 +1153,60 @@ extension KVMDevice: Hashable {
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+    }
+}
+
+struct ConnectionAudioPreferences: Codable, Equatable {
+    var playback = false
+    var microphone = false
+    var volume = 1.0
+
+    static func load(for device: KVMDevice, from defaults: UserDefaults) -> Self {
+        guard let data = defaults.data(forKey: device.audioPreferenceKey),
+              var preferences = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        preferences.volume = min(1, max(0, preferences.volume))
+        return preferences
+    }
+
+    func save(for device: KVMDevice, in defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: device.audioPreferenceKey)
+    }
+}
+
+/// Before a KVM is selected, remember only the controls the user actually changed.
+/// Both the settings UI and a connection started without a window use this same value.
+struct ConnectionAudioSettings {
+    private let defaults: UserDefaults
+    private var playback: Bool?
+    private var microphone: Bool?
+    private var volume: Double?
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    var hasPendingChanges: Bool { playback != nil || microphone != nil || volume != nil }
+
+    func preferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
+        var value = device.map { ConnectionAudioPreferences.load(for: $0, from: defaults) } ?? .init()
+        if let playback { value.playback = playback }
+        if let microphone { value.microphone = microphone }
+        if let volume { value.volume = volume }
+        return value
+    }
+
+    mutating func update(for device: KVMDevice?, playback: Bool? = nil, microphone: Bool? = nil, volume: Double? = nil) {
+        if let playback { self.playback = playback }
+        if let microphone { self.microphone = microphone }
+        if let volume, volume.isFinite { self.volume = min(1, max(0, volume)) }
+        if let device { select(device) }
+    }
+
+    mutating func select(_ device: KVMDevice) {
+        guard hasPendingChanges else { return }
+        preferences(for: device).save(for: device, in: defaults)
+        self = Self(defaults: defaults)
     }
 }
 
@@ -1077,9 +1288,9 @@ enum KVMError: Error, LocalizedError {
 
     /// Prompt text that names where the password is sent, so the user can check the address.
     func passwordPromptMessage(for device: KVMDevice, prefilled: Bool) -> String {
-        let target = device.name.contains(device.connectionString)
+        let target = device.displayName.contains(device.connectionString)
             ? device.connectionString
-            : "\(device.name) (\(device.connectionString))"
+            : "\(device.displayName) (\(device.connectionString))"
         var message: String
         switch self {
         case .passwordRejected:
@@ -1098,13 +1309,20 @@ enum KVMError: Error, LocalizedError {
 
 // MARK: - Keychain
 
+protocol DeviceCredentialStoring: Sendable {
+    typealias Kind = DeviceCredentialStore.Kind
+    func read(_ kind: Kind, account: String) async -> String?
+    func save(_ value: String, as kind: Kind, account: String) async -> Bool
+    func delete(_ kind: Kind, account: String) async
+    func accounts(of kind: Kind) async -> Set<String>
+}
+
 /// Stores device credentials as generic-password items in the macOS Keychain:
 /// service `<bundle ID>.auth-token` or `<bundle ID>.password`, account `host:port`.
 /// Items are never synchronized through iCloud and are only readable after the first
-/// unlock on this Mac. Secrets are never logged. The functions are synchronous; call
-/// them off the main thread.
-enum DeviceCredentialStore {
-    enum Kind: String {
+/// unlock on this Mac. This actor keeps blocking Keychain calls off the main actor.
+actor DeviceCredentialStore: DeviceCredentialStoring {
+    enum Kind: String, Sendable {
         case authToken = "auth-token"
         case password
 
@@ -1115,9 +1333,9 @@ enum DeviceCredentialStore {
 
     /// The data protection keychain needs a keychain access group (provisioning profile).
     /// Builds without one get errSecMissingEntitlement and use the login keychain instead.
-    private static let keychains = [true, false]
+    private let keychains = [true, false]
 
-    private static func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
+    private func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: kind.service,
@@ -1132,7 +1350,7 @@ enum DeviceCredentialStore {
         return query
     }
 
-    static func read(_ kind: Kind, account: String) -> String? {
+    func read(_ kind: Kind, account: String) -> String? {
         for dataProtection in keychains {
             var query = baseQuery(kind, account: account, dataProtection: dataProtection)
             query[kSecReturnData as String] = true
@@ -1150,7 +1368,7 @@ enum DeviceCredentialStore {
         return nil
     }
 
-    static func save(_ value: String, as kind: Kind, account: String) -> Bool {
+    func save(_ value: String, as kind: Kind, account: String) -> Bool {
         let attributes: [String: Any] = [
             kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -1183,7 +1401,7 @@ enum DeviceCredentialStore {
         return false
     }
 
-    static func delete(_ kind: Kind, account: String) {
+    func delete(_ kind: Kind, account: String) {
         for dataProtection in keychains {
             let status = SecItemDelete(baseQuery(kind, account: account, dataProtection: dataProtection) as CFDictionary)
             if status != errSecSuccess, status != errSecItemNotFound, status != errSecMissingEntitlement {
@@ -1193,7 +1411,7 @@ enum DeviceCredentialStore {
     }
 
     /// Accounts that have an item of this kind. Reads attributes only, never secrets.
-    static func accounts(of kind: Kind) -> Set<String> {
+    func accounts(of kind: Kind) -> Set<String> {
         var accounts: Set<String> = []
         for dataProtection in keychains {
             var query = baseQuery(kind, account: nil, dataProtection: dataProtection)
@@ -1215,7 +1433,7 @@ enum DeviceCredentialStore {
         return accounts
     }
 
-    private static func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
+    private func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
         NSLog("[Overlook keychain] %@ %@ failed: %@", kind.rawValue, operation, "\(status)")
     }
 }
@@ -1253,10 +1471,10 @@ enum DeviceCertificatePins {
         UserDefaults.standard.set(pins, forKey: defaultsKey)
     }
 
-    static func removePin(host: String, port: Int) {
-        var pins = readAll()
+    static func removePin(host: String, port: Int, from defaults: UserDefaults) {
+        var pins = defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
         guard pins.removeValue(forKey: key(host: host, port: port)) != nil else { return }
-        UserDefaults.standard.set(pins, forKey: defaultsKey)
+        defaults.set(pins, forKey: defaultsKey)
     }
 
     /// SHA-256 of the leaf certificate's DER encoding, as uppercase hex pairs separated by
