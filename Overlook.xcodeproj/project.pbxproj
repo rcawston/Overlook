@@ -35,7 +35,7 @@
 		01000032 /* ATXPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000032 /* ATXPower.swift */; };
 		01000033 /* VirtualMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000033 /* VirtualMedia.swift */; };
 		01000034 /* VirtualMediaPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000034 /* VirtualMediaPanel.swift */; };
-		01000035 /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000035 /* SessionRecovery.swift */; };
+		6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C153617ED81413883D96BC2 /* SessionRecovery.swift */; };
 		01000036 /* DisplayProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000036 /* DisplayProfile.swift */; };
 		01000037 /* DisplayProfileChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000037 /* DisplayProfileChooser.swift */; };
 		01000038 /* CaptureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000038 /* CaptureFrame.swift */; };
@@ -75,7 +75,7 @@
 		02000032 /* ATXPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATXPower.swift; sourceTree = "<group>"; };
 		02000033 /* VirtualMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMedia.swift; sourceTree = "<group>"; };
 		02000034 /* VirtualMediaPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMediaPanel.swift; sourceTree = "<group>"; };
-		02000035 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
+		7C153617ED81413883D96BC2 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 		02000036 /* DisplayProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfile.swift; sourceTree = "<group>"; };
 		02000037 /* DisplayProfileChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfileChooser.swift; sourceTree = "<group>"; };
 		02000038 /* CaptureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFrame.swift; sourceTree = "<group>"; };
@@ -129,7 +129,7 @@
 				02000032 /* ATXPower.swift */,
 				02000033 /* VirtualMedia.swift */,
 				02000034 /* VirtualMediaPanel.swift */,
-				02000035 /* SessionRecovery.swift */,
+				7C153617ED81413883D96BC2 /* SessionRecovery.swift */,
 				02000036 /* DisplayProfile.swift */,
 				02000037 /* DisplayProfileChooser.swift */,
 				02000038 /* CaptureFrame.swift */,
@@ -251,7 +251,7 @@
 				01000032 /* ATXPower.swift in Sources */,
 				01000033 /* VirtualMedia.swift in Sources */,
 				01000034 /* VirtualMediaPanel.swift in Sources */,
-				01000035 /* SessionRecovery.swift in Sources */,
+				6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */,
 				01000036 /* DisplayProfile.swift in Sources */,
 				01000037 /* DisplayProfileChooser.swift in Sources */,
 				01000038 /* CaptureFrame.swift in Sources */,
