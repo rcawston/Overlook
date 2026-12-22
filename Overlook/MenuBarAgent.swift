@@ -401,29 +401,35 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     private func connectSession(to device: KVMDevice, password: String? = nil) async {
-        guard kvmDeviceManager.beginConnectionAttempt() else { return }
-        defer { kvmDeviceManager.endConnectionAttempt() }
+        guard var attempt = kvmDeviceManager.beginConnectionAttempt() else { return }
+        defer { kvmDeviceManager.endConnectionAttempt(attempt) }
         showMainWindow()
 
         var password = password
         var rememberPassword: Bool?
         while true {
             do {
-                let connected = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
-                await finishSessionConnect(connected)
+                let connected = try await kvmDeviceManager.connectToDevice(
+                    device, attempt: attempt, password: password, rememberPassword: rememberPassword)
+                await finishSessionConnect(connected, attempt: attempt)
             } catch let mismatch as DeviceCertificateMismatch {
+                guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
                 // The certificate at this address can no longer be trusted: end a session that is
                 // still open to it, as Disconnect does. A session to another device stays.
                 if let connected = kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
                     disconnectSession()
+                    // Teardown invalidated the old attempt. Reserve the retry while asking for trust.
+                    guard let retry = kvmDeviceManager.beginConnectionAttempt() else { return }
+                    attempt = retry
                 }
                 // Retries with the same password once the user trusts the new certificate.
                 guard confirmTrustingNewCertificate(mismatch) else { return }
                 continue
             } catch let kvmError as KVMError where kvmError.promptsForPassword {
+                guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
                 // Prefill only; the password is sent when the user clicks Connect.
                 let savedPassword = kvmError == .passwordRejected ? nil : await kvmDeviceManager.savedPassword(for: device)
-                guard let entry = promptForPassword(
+                guard kvmDeviceManager.isCurrentAttempt(attempt), let entry = promptForPassword(
                     message: kvmError.passwordPromptMessage(for: device, prefilled: savedPassword != nil),
                     prefill: savedPassword,
                     rememberByDefault: rememberPassword ?? kvmDeviceManager.hasSavedPassword(for: device)
@@ -432,6 +438,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                 rememberPassword = entry.remember
                 continue
             } catch {
+                guard kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
                 showError(title: "Failed to connect", message: String(describing: error))
             }
             return
@@ -453,23 +460,23 @@ class MenuBarAgent: NSObject, ObservableObject {
         return true
     }
 
-    private func finishSessionConnect(_ connectedDevice: KVMDevice) async {
-        if let client = kvmDeviceManager.glkvmClient {
-            inputManager.setGLKVMClient(client)
-            inputManager.startFullInputCapture()
-            try? await client.setHidConnected(true)
-        }
-
-        closePopover()
-
-#if canImport(WebRTC)
+    private func finishSessionConnect(_ connectedDevice: KVMDevice, attempt: UUID) async {
         do {
-            try await webRTCManager.connect(to: connectedDevice)
-        } catch {
-            // still consider ourselves connected at the API layer
-            showError(title: "WebRTC connect failed", message: WebRTCError.connectFailureMessage(for: error))
-        }
+            try await kvmDeviceManager.finishConnection(to: connectedDevice, attempt: attempt, prepareInput: { client in
+                inputManager.setGLKVMClient(client)
+                inputManager.startFullInputCapture()
+            }) {
+                closePopover()
+#if canImport(WebRTC)
+                try await webRTCManager.connect(to: connectedDevice)
 #endif
+            }
+        } catch {
+            guard kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
+#if canImport(WebRTC)
+            showError(title: "WebRTC connect failed", message: WebRTCError.connectFailureMessage(for: error))
+#endif
+        }
     }
 
     @objc private func disconnectAction() {

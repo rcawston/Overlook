@@ -8,7 +8,8 @@ import Security
 final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var availableDevices: [KVMDevice] = []
     @Published var connectedDevice: KVMDevice?
-    @Published private(set) var isStartingConnection = false
+    @Published private var connectionAttempt: UUID?
+    var isStartingConnection: Bool { connectionAttempt != nil }
     @Published private(set) var automaticConnectionAddress: String?
     @Published var glkvmClient: GLKVMClient?
     @Published var isScanning = false
@@ -678,22 +679,45 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         return availableDevices.first { $0.id.hasPrefix("saved-") && automaticallyConnects(to: $0) }
     }
 
-    func beginConnectionAttempt() -> Bool {
-        guard !isStartingConnection else { return false }
+    /// Startup, window and menu-bar connections all acquire the same slot. A late
+    /// completion must never clear the slot belonging to a newer connection.
+    func beginConnectionAttempt() -> UUID? {
+        guard !isStartingConnection else { return nil }
         didCheckStartupConnection = true
-        isStartingConnection = true
-        return true
+        let attempt = UUID()
+        connectionAttempt = attempt
+        return attempt
     }
 
-    func endConnectionAttempt() {
-        isStartingConnection = false
+    func isCurrentAttempt(_ attempt: UUID) -> Bool {
+        !Task.isCancelled && connectionAttempt == attempt
+    }
+
+    private func checkAttempt(_ attempt: UUID) throws {
+        guard isCurrentAttempt(attempt) else { throw CancellationError() }
+    }
+
+    func endConnectionAttempt(_ attempt: UUID) {
+        if connectionAttempt == attempt { connectionAttempt = nil }
+    }
+
+    /// The API session is already visible while the HID request is outstanding.
+    /// Disconnect or a replacement client must prevent both video and audio startup.
+    func finishConnection(to device: KVMDevice, attempt: UUID,
+                          prepareInput: (GLKVMClient) -> Void,
+                          startStream: @MainActor () async throws -> Void) async throws {
+        guard isCurrentAttempt(attempt), connectedDevice?.id == device.id, let client = glkvmClient else { return }
+        prepareInput(client)
+        try? await client.setHidConnected(true)
+        guard isCurrentAttempt(attempt), connectedDevice?.id == device.id, glkvmClient === client else { return }
+        try await startStream()
     }
 
     func removeDevice(_ device: KVMDevice) {
         availableDevices.removeAll { $0.id == device.id }
         
         if connectedDevice?.id == device.id {
-            connectedDevice = nil
+            disconnectFromDevice()
         }
     }
 
@@ -719,8 +743,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
         if connectedDevice?.host == host, connectedDevice?.port == port {
-            connectedDevice = nil
-            glkvmClient = nil
+            disconnectFromDevice()
         }
         return deletion
     }
@@ -748,9 +771,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     /// `rememberPassword` applies only after a successful login with `password`:
     /// `true` saves it in the Keychain, `false` removes a saved one, `nil` changes nothing.
     @discardableResult
-    func connectToDevice(_ device: KVMDevice, authToken: String? = nil, password: String? = nil, rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
-        // Validate device connection
+    func connectToDevice(_ device: KVMDevice, attempt: UUID, authToken: String? = nil, password: String? = nil,
+                         rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
+        try checkAttempt(attempt)
         let isValid = try await validateDeviceConnection(device)
+        try checkAttempt(attempt)
         guard isValid else {
             throw KVMError.connectionFailed
         }
@@ -777,6 +802,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
 
+        try checkAttempt(attempt)
         guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true) else {
             throw KVMError.connectionFailed
         }
@@ -787,17 +813,21 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             // Stopped during the TLS handshake: no token was sent, and no password must be.
             throw mismatch
         } catch {
+            try checkAttempt(attempt)
             if let password, !password.isEmpty {
                 let token: String
                 do {
                     token = try await client.authLogin(user: user, password: password)
                 } catch GLKVMClient.ClientError.httpError(let statusCode, _) where statusCode < 500 {
+                    try checkAttempt(attempt)
                     await forgetSavedPassword(ifEqualTo: password, for: finalDevice)
                     throw KVMError.passwordRejected
                 }
+                try checkAttempt(attempt)
                 client.authToken = token
                 if let rememberPassword {
                     await updateSavedPassword(password, remember: rememberPassword, for: finalDevice)
+                    try checkAttempt(attempt)
                 }
 
                 var updated = finalDevice
@@ -811,6 +841,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
 
+        try checkAttempt(attempt)
         // Trust on first use: pin the certificate of the first successful connection.
         if DeviceCertificatePins.pin(host: finalDevice.host, port: finalDevice.port) == nil,
            let fingerprint = client.serverCertificateFingerprint {
@@ -818,6 +849,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         let tokenInKeychain = await storeToken(of: finalDevice)
+        try checkAttempt(attempt)
         let persisted = persistDevice(finalDevice, pendingToken: tokenInKeychain ? "" : finalDevice.authToken)
         connectedDevice = persisted
         glkvmClient = client
@@ -1044,6 +1076,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
     
     func disconnectFromDevice() {
+        connectionAttempt = nil
+        didCheckStartupConnection = true
         connectedDevice = nil
         glkvmClient = nil
     }

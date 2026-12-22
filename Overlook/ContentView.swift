@@ -591,65 +591,55 @@ struct ContentView: View {
     }
 
     private func connectToDevice(_ device: KVMDevice, password: String? = nil, rememberPassword: Bool? = nil) {
-        guard kvmDeviceManager.beginConnectionAttempt() else { return }
+        guard let attempt = kvmDeviceManager.beginConnectionAttempt() else { return }
         Task { @MainActor in
-            defer { kvmDeviceManager.endConnectionAttempt() }
+            defer { kvmDeviceManager.endConnectionAttempt(attempt) }
             do {
-                let connectedDevice = try await kvmDeviceManager.connectToDevice(device, password: password, rememberPassword: rememberPassword)
-                await MainActor.run {
-                    deviceChoice = connectedDevice
-                    isConnected = true
-                    showingConnections = false
-                }
+                let connectedDevice = try await kvmDeviceManager.connectToDevice(
+                    device, attempt: attempt, password: password, rememberPassword: rememberPassword)
+                guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                deviceChoice = connectedDevice
+                isConnected = true
+                showingConnections = false
 
-                if let client = kvmDeviceManager.glkvmClient {
-                    await MainActor.run {
+                do {
+                    try await kvmDeviceManager.finishConnection(to: connectedDevice, attempt: attempt, prepareInput: { client in
                         inputManager.setGLKVMClient(client)
                         inputManager.startFullInputCapture()
+                    }) {
+#if canImport(WebRTC)
+                        // A re-login can still have the previous WebRTC session.
+                        webRTCManager.disconnect()
+                        try await webRTCManager.connect(to: connectedDevice)
+#endif
                     }
-                    try? await client.setHidConnected(true)
-                }
-
- #if canImport(WebRTC)
-                do {
-                    // After a re-login from Reconnect, the previous session is still set up.
-                    webRTCManager.disconnect()
-                    try await webRTCManager.connect(to: connectedDevice)
                 } catch {
+                    guard kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
                     print("WebRTC connect failed (API is still connected): \(error)")
                 }
- #endif
             } catch let mismatch as DeviceCertificateMismatch {
-                await MainActor.run {
-                    // The certificate at this address can no longer be trusted: end a session that
-                    // is still open to it (e.g. from Reconnect), as Disconnect does. A session to
-                    // another device stays.
-                    if let connected = kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
-                        endSession()
-                    }
-                    pendingCertificateChange = PendingCertificateChange(device: device, password: password, rememberPassword: rememberPassword, mismatch: mismatch)
+                guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                if let connected = kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
+                    endSession()
                 }
+                pendingCertificateChange = PendingCertificateChange(device: device, password: password,
+                    rememberPassword: rememberPassword, mismatch: mismatch)
             } catch {
+                guard kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
                 if let kvmError = error as? KVMError, kvmError.promptsForPassword {
-                    // Prefill only; the password is sent when the user clicks Connect.
+                    // Prefill only. The password is sent when the user clicks Connect.
                     let savedPassword = kvmError == .passwordRejected ? nil : await kvmDeviceManager.savedPassword(for: device)
-                    await MainActor.run {
-                        pendingPasswordDevice = device
-                        pendingPassword = savedPassword ?? ""
-                        pendingPasswordMessage = kvmError.passwordPromptMessage(for: device, prefilled: savedPassword != nil)
-                        // Off unless the user already chose to keep a password for this device
-                        // (also after a rejected attempt, whose saved password was just removed).
-                        pendingRememberPassword = rememberPassword ?? kvmDeviceManager.hasSavedPassword(for: device)
-                        showingPasswordPrompt = true
-                    }
+                    guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                    pendingPasswordDevice = device
+                    pendingPassword = savedPassword ?? ""
+                    pendingPasswordMessage = kvmError.passwordPromptMessage(for: device, prefilled: savedPassword != nil)
+                    pendingRememberPassword = rememberPassword ?? kvmDeviceManager.hasSavedPassword(for: device)
+                    showingPasswordPrompt = true
                 } else {
                     print("Failed to connect: \(error)")
-                    await MainActor.run {
-                        isConnected = false
-                        connectionErrorMessage = describeConnectionError(error)
-                    }
+                    isConnected = false
+                    connectionErrorMessage = describeConnectionError(error)
                 }
-                return
             }
         }
     }
@@ -690,7 +680,7 @@ struct ContentView: View {
     /// WebRTC session. If the device no longer accepts the session token, e.g. after kvmd
     /// restarted, it goes through the normal connect path instead, which asks for the password.
     private func reconnectToConnectedDevice() {
-        guard !isReconnecting, let device = kvmDeviceManager.connectedDevice else { return }
+        guard !isConnecting, !isReconnecting, let device = kvmDeviceManager.connectedDevice else { return }
         sessionRecovery.stop()
         let client = kvmDeviceManager.glkvmClient
         isReconnecting = true

@@ -279,10 +279,8 @@ class WebRTCManager: NSObject, ObservableObject {
 
         audioDeviceChangeDebounceTask?.cancel()
         audioDeviceChangeDebounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            await MainActor.run {
-                self?.autoReconnectIfStillNeeded()
-            }
+            do { try await Task.sleep(nanoseconds: 800_000_000) } catch { return }
+            self?.autoReconnectIfStillNeeded()
         }
     }
 
@@ -298,9 +296,11 @@ class WebRTCManager: NSObject, ObservableObject {
         lastAutoReconnectAt = now
 
         isAutoReconnectInProgress = true
+        let generation = streamGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isAutoReconnectInProgress = false }
+            guard self.streamGeneration == generation else { return }
             await self.reconnect(to: device)
         }
     }
@@ -1303,6 +1303,8 @@ class WebRTCManager: NSObject, ObservableObject {
         micEnabled = false
         audioNotice = nil
         if endingSession {
+            audioDeviceChangeDebounceTask?.cancel()
+            audioDeviceChangeDebounceTask = nil
             lastConnectedDevice = nil
             audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
         }

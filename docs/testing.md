@@ -8,14 +8,14 @@ Run these commands from the repository root on a Mac with Xcode installed. The p
 for configuration in Debug Release; do
   xcodebuild build -project Overlook.xcodeproj -scheme Overlook \
     -configuration "$configuration" -destination 'generic/platform=macOS' \
-    -onlyUsePackageVersionsFromResolvedFile \
+    -derivedDataPath .build/Development -onlyUsePackageVersionsFromResolvedFile \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO || exit 1
 done
 ```
 
 The same two configurations run in GitHub Actions. [Xcode workflow](../.github/workflows/objective-c-xcode.yml)
 
-## Run the eight Swift suites
+## Run the nine Swift suites
 
 Paste the following into Bash. Each test executable prints its result and exits with an error on failure. Binaries go into a new temporary directory.
 
@@ -36,14 +36,35 @@ Paste the following into Bash. Each test executable prints its result and exits 
   check CaptureFrameColor Overlook/CaptureFrame.swift
   check DisplayProfile Overlook/DisplayProfile.swift
   check SessionRecovery Overlook/SessionRecovery.swift
-  check DeviceSelection "${shared[@]}"
+  check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
+  check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
   check ATXPower "${shared[@]}"
   check ATXClient "${shared[@]}"
   check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
 )
 ```
 
-The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, ATX state and requests, and virtual-drive transfers. The power and media tests use in-memory devices and temporary files. They can run with your KVM disconnected.
+The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, ATX state and requests, and virtual-drive transfers. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
+
+## Check the microphone preference with WebRTC
+
+After the Debug build above, run the session suite again with the pinned WebRTC framework. It exercises the real settings getter and connection path. The fixture checks that the signaling URL is invalid before starting, so no socket opens and the test never needs a microphone or a KVM.
+
+```bash
+(
+  set -e
+  out="$(mktemp -d)"
+  framework="$PWD/.build/Development/Build/Products/Debug"
+  xcrun clang -fobjc-arc -fmodules -Wno-deprecated-declarations -F "$framework" \
+    -c Overlook/WebRTCFactoryBuilder.m -o "$out/builder.o"
+  xcrun swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+    -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
+    Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
+    Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
+    "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
+  "$out/SessionSafety"
+)
+```
 
 ## Check the viewer on a Mac
 

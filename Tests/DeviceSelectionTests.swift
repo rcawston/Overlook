@@ -1,17 +1,5 @@
 import Foundation
 
-private actor TestCredentials: DeviceCredentialStoring {
-    private(set) var deleted: [String] = []
-
-    func delete(_ kind: Kind, account: String) {
-        deleted.append("\(kind.rawValue) \(account)")
-    }
-
-    func read(_ kind: Kind, account: String) -> String? { preconditionFailure("Unexpected read") }
-    func save(_ value: String, as kind: Kind, account: String) -> Bool { preconditionFailure("Unexpected save") }
-    func accounts(of kind: Kind) -> Set<String> { preconditionFailure("Unexpected enumeration") }
-}
-
 @main
 struct DeviceSelectionTests {
     @MainActor static func main() async {
@@ -199,11 +187,15 @@ struct DeviceSelectionTests {
 
         // A manual connection can start from the menu bar before the first window appears.
         let manual = launch()
-        precondition(manual.beginConnectionAttempt())
-        precondition(!manual.beginConnectionAttempt() && manual.takeStartupDevice() == nil)
-        manual.endConnectionAttempt()
-        precondition(manual.beginConnectionAttempt())
-        manual.endConnectionAttempt()
+        let first = manual.beginConnectionAttempt()!
+        precondition(manual.beginConnectionAttempt() == nil && manual.takeStartupDevice() == nil)
+        manual.disconnectFromDevice()
+        precondition(!manual.isCurrentAttempt(first) && !manual.isStartingConnection)
+        let replacement = manual.beginConnectionAttempt()!
+        manual.endConnectionAttempt(first)
+        precondition(manual.isCurrentAttempt(replacement) && manual.isStartingConnection)
+        manual.endConnectionAttempt(replacement)
+        precondition(!manual.isStartingConnection)
         await manual.forgetDevice(other).value
         let allDeletes = await credentials.deleted
         precondition(allDeletes == firstDeletes + ["auth-token other.invalid:443", "password other.invalid:443"])
