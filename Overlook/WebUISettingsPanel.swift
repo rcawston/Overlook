@@ -78,6 +78,8 @@ struct WebUISettingsPanel: View {
     @AppStorage("overlook.audio.outputDeviceUID") private var audioOutputDeviceUID: String = ""
 
     @State private var config: GLKVMSystemConfig?
+    /// The settings as the device last reported them. A save sends only what differs from these.
+    @State private var deviceConfig: GLKVMSystemConfig?
     @State private var keymaps: GLKVMHidKeymapsState?
     @State private var streamerState: GLKVMStreamerState?
     @State private var isLoading = false
@@ -845,6 +847,7 @@ struct WebUISettingsPanel: View {
 
     @MainActor private func load() async {
         config = nil
+        deviceConfig = nil
         isLoading = false
         confirmReset = false
         customResolution = false
@@ -871,6 +874,7 @@ struct WebUISettingsPanel: View {
             guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return }
             await MainActor.run {
                 self.config = config
+                self.deviceConfig = config
                 inputManager.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
                 webRTCManager.setPreferLowLatencyPlayout(config.videoProcessing == "low_latency_first")
                 self.keymaps = km
@@ -1084,35 +1088,70 @@ struct WebUISettingsPanel: View {
         guard var config else { return }
         mutate(&config)
         self.config = config
-        scheduleApply(config)
+        scheduleApply()
     }
 
-    private func scheduleApply(_ config: GLKVMSystemConfig) {
+    private func scheduleApply() {
         let client = kvmDeviceManager.glkvmClient
-        applyTask?.cancel()
+        let previous = applyTask
+        // Cancelling ends only the wait of a save that has not started. One that has started
+        // runs to its end, so the next save is compared with what the device stores after it.
+        previous?.cancel()
         applyTask = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return }
-            await apply(config)
+            await previous?.value
+            guard !Task.isCancelled, let client else { return }
+            await Task { await apply(to: client) }.value
         }
     }
 
-    private func apply(_ config: GLKVMSystemConfig) async {
-        guard let client = kvmDeviceManager.glkvmClient else { return }
-        await MainActor.run { isApplying = true }
+    /// Saves what the page shows when the save starts.
+    @MainActor private func apply(to client: GLKVMClient) async {
+        guard client === kvmDeviceManager.glkvmClient, let config, let deviceConfig else { return }
+        isApplying = true
         do {
-            let updated = try await client.setSystemConfig(config)
-            await MainActor.run {
-                self.config = updated
-                inputManager.setGLKVMAbsoluteMouseMode(updated.isAbsoluteMouse)
-                isApplying = false
-            }
+            let updated = try await client.setSystemConfig(config, changedFrom: deviceConfig)
+            isApplying = false
+            // A reply that arrives after another KVM was connected belongs to the old one.
+            guard client === kvmDeviceManager.glkvmClient else { return }
+            self.deviceConfig = updated
+            self.config = pageConfig(onTopOf: updated, sent: config)
+            inputManager.setGLKVMAbsoluteMouseMode(updated.isAbsoluteMouse)
+            syncPlayoutPreference()
         } catch {
-            await MainActor.run {
-                isApplying = false
-                recordError("Failed to apply settings: \(error)")
-            }
+            // The request can have reached the device although its reply did not arrive. Ask
+            // the device what it stores now, so the page shows that and the next save is
+            // compared with it. If it cannot say, the page offers Try Again.
+            let stored = try? await client.getSystemConfig()
+            isApplying = false
+            guard client === kvmDeviceManager.glkvmClient else { return }
+            recordError("Failed to apply settings: \(error)")
+            // The device did not answer, and a change made during this save still waits for
+            // its own. That save tries again, compared with the last settings the device
+            // reported, so it sends this change too.
+            if stored == nil, self.config != config { return }
+            self.deviceConfig = stored
+            self.config = stored.map { pageConfig(onTopOf: $0, sent: config) }
+            if let stored { inputManager.setGLKVMAbsoluteMouseMode(stored.isAbsoluteMouse) }
+            syncPlayoutPreference()
         }
+    }
+
+    /// The video processing picker sets the playout preference when it is used. After a save
+    /// the page can show another value, the device's, so the preference follows the page.
+    @MainActor private func syncPlayoutPreference() {
+        guard let config else { return }
+        webRTCManager.setPreferLowLatencyPlayout(config.videoProcessing == "low_latency_first")
+    }
+
+    /// What the page shows after a save: the device's settings, with a change made on the page
+    /// while the save was under way put back on top. That change has its own save waiting, and
+    /// only it is sent, so a setting changed elsewhere in the meantime is not written back.
+    @MainActor private func pageConfig(onTopOf device: GLKVMSystemConfig, sent: GLKVMSystemConfig) -> GLKVMSystemConfig {
+        guard let page = config, page != sent,
+              let newer = try? page.changes(from: sent),
+              let merged = try? device.applying(newer) else { return device }
+        return merged
     }
 
     @MainActor private func resetKVM() async {
