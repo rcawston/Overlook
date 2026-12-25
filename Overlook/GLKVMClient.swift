@@ -23,6 +23,11 @@ struct GLKVMSystemGetConfigResult: Decodable {
     let config: GLKVMSystemConfig
 }
 
+/// The settings object exactly as the device stores it, with the keys Overlook has no field for.
+struct GLKVMSystemStoredConfigResult: Decodable {
+    let config: GLKVMJSONObject
+}
+
 struct GLKVMSystemConfigShortcut: Codable, Hashable {
     let keys: [String]
     let label: String
@@ -89,6 +94,23 @@ struct GLKVMSystemConfig: Codable, Hashable {
         isAbsoluteMouse = (try? container.decode(Bool.self, forKey: .isAbsoluteMouse)) ?? true
         fingerbotStrength = (try? container.decode(Int.self, forKey: .fingerbotStrength)) ?? 0
         videoProcessing = (try? container.decode(String.self, forKey: .videoProcessing)) ?? ""
+    }
+
+    /// The settings that differ from `previous`, under the device's own key names.
+    func changes(from previous: GLKVMSystemConfig) throws -> GLKVMJSONObject {
+        let before = try previous.storedValues()
+        return try storedValues().filter { before[$0.key] != $0.value }
+    }
+
+    /// These settings with `changes`, as `changes(from:)` returns them, put on top.
+    func applying(_ changes: GLKVMJSONObject) throws -> GLKVMSystemConfig {
+        guard !changes.isEmpty else { return self }
+        let merged = try storedValues().merging(changes) { _, changed in changed }
+        return try JSONDecoder().decode(GLKVMSystemConfig.self, from: JSONEncoder().encode(merged))
+    }
+
+    private func storedValues() throws -> GLKVMJSONObject {
+        try JSONDecoder().decode(GLKVMJSONObject.self, from: JSONEncoder().encode(self))
     }
 }
 
@@ -443,20 +465,35 @@ final class GLKVMClient {
         let response = try await request(
             method: "GET",
             path: "api/system/get_config",
+            cachePolicy: .reloadIgnoringLocalCacheData,
             responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
         )
 
         return response.result.config
     }
 
-    func setSystemConfig(_ config: GLKVMSystemConfig) async throws -> GLKVMSystemConfig {
-        let encoder = JSONEncoder()
-        let body = try encoder.encode(config)
+    /// Saves what changed between `previous` and `config`.
+    ///
+    /// The device keeps the web console's settings in one JSON object, and `set_config` replaces
+    /// that object with the request body. So the stored object is read first and only the changed
+    /// keys are replaced in it. Settings Overlook has no field for, a setting changed in the web
+    /// console since `previous` was read, and keys the device never stored all stay as they are.
+    func setSystemConfig(_ config: GLKVMSystemConfig, changedFrom previous: GLKVMSystemConfig) async throws -> GLKVMSystemConfig {
+        let changes = try config.changes(from: previous)
+        guard !changes.isEmpty else { return config }
+
+        var stored = try await request(
+            method: "GET",
+            path: "api/system/get_config",
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMSystemStoredConfigResult>.self
+        ).result.config
+        stored.merge(changes) { _, changed in changed }
 
         let response = try await request(
             method: "POST",
             path: "api/system/set_config",
-            body: body,
+            body: try JSONEncoder().encode(stored),
             contentType: "application/json",
             responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
         )

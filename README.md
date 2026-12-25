@@ -84,7 +84,7 @@ The pictured configuration is a Mac connected to a GL.iNet KVM displaying an Oma
 ## Guides and development
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
-- Build verification and the nine standalone Swift test suites. [Development checks](docs/testing.md)
+- Build verification and the ten standalone Swift test suites. [Development checks](docs/testing.md)
 - The macOS Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License
