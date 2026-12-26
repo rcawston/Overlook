@@ -230,6 +230,10 @@ struct GLKVMAuthLoginResult: Decodable {
     }
 }
 
+struct GLKVMTwoFactorStatus: Decodable {
+    let enabled: Bool
+}
+
 final class GLKVMClient {
     enum ClientError: Error {
         case invalidBaseURL
@@ -392,7 +396,26 @@ final class GLKVMClient {
         )
     }
 
-    func authLogin(user: String = "admin", password: String) async throws -> String {
+    /// Whether the device asks for a 2FA code at login. Answered without a session.
+    /// Firmware without this endpoint counts as not using 2FA.
+    func isTwoFactorEnabled() async throws -> Bool {
+        do {
+            return try await request(
+                method: "GET",
+                path: "api/2fa/is_enabled",
+                responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
+            ).result.enabled
+        } catch ClientError.httpError(let statusCode, _) where statusCode < 500 {
+            return false
+        } catch ClientError.decodingFailed {
+            return false
+        }
+    }
+
+    /// With 2FA enabled the device expects the code appended to the password, as its own
+    /// login page sends it.
+    func authLogin(user: String = "admin", password: String, twoFactorCode: String? = nil) async throws -> String {
+        let passwd = password + (twoFactorCode ?? "")
         let boundary = "----OverlookBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
 
         var body = Data()
@@ -401,7 +424,7 @@ final class GLKVMClient {
         body.append("\(user)\r\n".data(using: .utf8) ?? Data())
         body.append("--\(boundary)\r\n".data(using: .utf8) ?? Data())
         body.append("Content-Disposition: form-data; name=\"passwd\"\r\n\r\n".data(using: .utf8) ?? Data())
-        body.append("\(password)\r\n".data(using: .utf8) ?? Data())
+        body.append("\(passwd)\r\n".data(using: .utf8) ?? Data())
         body.append("--\(boundary)--\r\n".data(using: .utf8) ?? Data())
 
         let url = try makeURL(path: "api/auth/login")

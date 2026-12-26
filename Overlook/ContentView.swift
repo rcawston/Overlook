@@ -34,10 +34,9 @@ struct ContentView: View {
 
     @State private var manualPassword = ""
 
-    @State private var showingPasswordPrompt = false
-    @State private var pendingPasswordDevice: KVMDevice?
+    @State private var passwordPrompt: PasswordPrompt?
     @State private var pendingPassword = ""
-    @State private var pendingPasswordMessage = ""
+    @State private var pendingTwoFactorCode = ""
     @State private var pendingRememberPassword = false
     @State private var connectionErrorMessage: String?
     @State private var pendingCertificateChange: PendingCertificateChange?
@@ -254,7 +253,7 @@ struct ContentView: View {
         .onChange(of: showingConnections) { _, _ in
             updateInputCaptureForUIOverlays()
         }
-        .onChange(of: showingManualConnect || showingPasswordPrompt || isShowingOCRResult) { _, _ in
+        .onChange(of: showingManualConnect || passwordPrompt != nil || isShowingOCRResult) { _, _ in
             updateInputCaptureForUIOverlays()
         }
         .onChange(of: mediaLibrary?.id) { _, _ in
@@ -380,22 +379,23 @@ struct ContentView: View {
                 onConnect: manualConnect
             )
         }
-        .sheet(isPresented: $showingPasswordPrompt) {
+        .sheet(item: $passwordPrompt) { prompt in
             PasswordPromptSheet(
-                isPresented: $showingPasswordPrompt,
                 password: $pendingPassword,
+                twoFactorCode: $pendingTwoFactorCode,
                 rememberPassword: $pendingRememberPassword,
-                message: pendingPasswordMessage,
+                needsTwoFactorCode: prompt.needsTwoFactorCode,
+                message: prompt.message,
                 onCancel: {
-                    pendingPasswordDevice = nil
+                    passwordPrompt = nil
                     pendingPassword = ""
+                    pendingTwoFactorCode = ""
                 },
                 onConnect: {
-                    if let device = pendingPasswordDevice {
-                        connectToDevice(device, password: pendingPassword, rememberPassword: pendingRememberPassword)
-                    }
-                    pendingPasswordDevice = nil
+                    connectToDevice(prompt.device, password: pendingPassword, twoFactorCode: pendingTwoFactorCode, rememberPassword: pendingRememberPassword)
+                    passwordPrompt = nil
                     pendingPassword = ""
+                    pendingTwoFactorCode = ""
                 }
             )
         }
@@ -443,7 +443,7 @@ struct ContentView: View {
         }
         .modifier(CertificateChangeAlert(change: $pendingCertificateChange) { change in
             kvmDeviceManager.trustNewCertificate(change.mismatch)
-            connectToDevice(change.device, password: change.password, rememberPassword: change.rememberPassword)
+            connectToDevice(change.device, password: change.password, twoFactorCode: change.twoFactorCode, rememberPassword: change.rememberPassword)
         })
         .toolbar {
             windowToolbar
@@ -533,7 +533,7 @@ struct ContentView: View {
     }
 
     private func openSettings() {
-        guard !showingManualConnect, !showingPasswordPrompt, !isShowingOCRResult,
+        guard !showingManualConnect, passwordPrompt == nil, !isShowingOCRResult,
               powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
         showingSettings = true
     }
@@ -590,13 +590,15 @@ struct ContentView: View {
         inputManager.isViewOnly
     }
 
-    private func connectToDevice(_ device: KVMDevice, password: String? = nil, rememberPassword: Bool? = nil) {
+    private func connectToDevice(_ device: KVMDevice, password: String? = nil, twoFactorCode: String? = nil,
+                                 rememberPassword: Bool? = nil) {
         guard let attempt = kvmDeviceManager.beginConnectionAttempt() else { return }
         Task { @MainActor in
             defer { kvmDeviceManager.endConnectionAttempt(attempt) }
             do {
                 let connectedDevice = try await kvmDeviceManager.connectToDevice(
-                    device, attempt: attempt, password: password, rememberPassword: rememberPassword)
+                    device, attempt: attempt, password: password, twoFactorCode: twoFactorCode,
+                    rememberPassword: rememberPassword)
                 guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
                 deviceChoice = connectedDevice
                 isConnected = true
@@ -623,18 +625,21 @@ struct ContentView: View {
                     endSession()
                 }
                 pendingCertificateChange = PendingCertificateChange(device: device, password: password,
-                    rememberPassword: rememberPassword, mismatch: mismatch)
+                    twoFactorCode: twoFactorCode, rememberPassword: rememberPassword, mismatch: mismatch)
             } catch {
                 guard kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
                 if let kvmError = error as? KVMError, kvmError.promptsForPassword {
                     // Prefill only. The password is sent when the user clicks Connect.
                     let savedPassword = kvmError == .passwordRejected ? nil : await kvmDeviceManager.savedPassword(for: device)
                     guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
-                    pendingPasswordDevice = device
-                    pendingPassword = savedPassword ?? ""
-                    pendingPasswordMessage = kvmError.passwordPromptMessage(for: device, prefilled: savedPassword != nil)
+                    // With 2FA, keep what was typed: the code may be what was missing or wrong.
+                    pendingPassword = (kvmError.needsTwoFactorCode ? password : nil) ?? savedPassword ?? ""
+                    pendingTwoFactorCode = ""
                     pendingRememberPassword = rememberPassword ?? kvmDeviceManager.hasSavedPassword(for: device)
-                    showingPasswordPrompt = true
+                    passwordPrompt = PasswordPrompt(
+                        device: device,
+                        message: kvmError.passwordPromptMessage(for: device, prefilled: password == nil && savedPassword != nil),
+                        needsTwoFactorCode: kvmError.needsTwoFactorCode)
                 } else {
                     print("Failed to connect: \(error)")
                     isConnected = false
@@ -715,7 +720,7 @@ struct ContentView: View {
     }
 
     private func presentDeviceForm(savingOnly: Bool) {
-        guard !showingManualConnect, !showingPasswordPrompt, !showingSettings,
+        guard !showingManualConnect, passwordPrompt == nil, !showingSettings,
               powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
         savingDeviceOnly = savingOnly
         savedDeviceAddress = nil
@@ -771,7 +776,7 @@ struct ContentView: View {
     }
     
     private var hasViewerOverlay: Bool {
-        showingAudio || showingSettings || showingConnections || showingManualConnect || showingPasswordPrompt ||
+        showingAudio || showingSettings || showingConnections || showingManualConnect || passwordPrompt != nil ||
             isShowingOCRResult || mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
     }
 
@@ -881,11 +886,21 @@ struct ContentView: View {
     }
 }
 
+/// What the password sheet shows. Presented as the sheet's item, because a sheet shown with a
+/// flag can be built from the values these had before the prompt was set up.
+private struct PasswordPrompt: Identifiable {
+    let id = UUID()
+    let device: KVMDevice
+    let message: String
+    let needsTwoFactorCode: Bool
+}
+
 /// A connection stopped because the device's certificate changed, kept so that
 /// "Trust New Certificate" can retry it with the same password and Remember choice.
 private struct PendingCertificateChange {
     let device: KVMDevice
     let password: String?
+    let twoFactorCode: String?
     let rememberPassword: Bool?
     let mismatch: DeviceCertificateMismatch
 }

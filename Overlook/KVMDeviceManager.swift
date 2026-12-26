@@ -770,9 +770,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// `rememberPassword` applies only after a successful login with `password`:
     /// `true` saves it in the Keychain, `false` removes a saved one, `nil` changes nothing.
+    /// `twoFactorCode` is only sent if the device has 2FA enabled, and is never saved.
     @discardableResult
     func connectToDevice(_ device: KVMDevice, attempt: UUID, authToken: String? = nil, password: String? = nil,
-                         rememberPassword: Bool? = nil, user: String = "admin") async throws -> KVMDevice {
+                         twoFactorCode: String? = nil, rememberPassword: Bool? = nil,
+                         user: String = "admin") async throws -> KVMDevice {
         try checkAttempt(attempt)
         let isValid = try await validateDeviceConnection(device)
         try checkAttempt(attempt)
@@ -814,12 +816,24 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             throw mismatch
         } catch {
             try checkAttempt(attempt)
+            let needsTwoFactorCode = try await client.isTwoFactorEnabled()
+            try checkAttempt(attempt)
             if let password, !password.isEmpty {
+                let code = needsTwoFactorCode ? (twoFactorCode ?? "").filter { !$0.isWhitespace } : ""
+                if needsTwoFactorCode, code.isEmpty {
+                    // The login would fail without the code, so the password is not sent.
+                    throw KVMError.twoFactorCodeRequired
+                }
                 let token: String
                 do {
-                    token = try await client.authLogin(user: user, password: password)
+                    token = try await client.authLogin(user: user, password: password, twoFactorCode: code)
                 } catch GLKVMClient.ClientError.httpError(let statusCode, _) where statusCode < 500 {
                     try checkAttempt(attempt)
+                    if needsTwoFactorCode {
+                        // The device does not say which of the two was wrong, so a saved
+                        // password is kept: a mistyped or expired code is more likely.
+                        throw KVMError.twoFactorLoginRejected
+                    }
                     await forgetSavedPassword(ifEqualTo: password, for: finalDevice)
                     throw KVMError.passwordRejected
                 }
@@ -837,7 +851,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
                 finalDevice = updated
             } else {
-                throw KVMError.authenticationFailed
+                throw needsTwoFactorCode ? KVMError.twoFactorCodeRequired : KVMError.authenticationFailed
             }
         }
 
@@ -1263,6 +1277,10 @@ enum KVMError: Error, LocalizedError {
     case unsupportedCapability
     case networkUnavailable
     case passwordRejected
+    /// The device has 2FA enabled and no code was given.
+    case twoFactorCodeRequired
+    /// The device has 2FA enabled and refused the password or the code.
+    case twoFactorLoginRejected
     
     var errorDescription: String? {
         switch self {
@@ -1278,12 +1296,21 @@ enum KVMError: Error, LocalizedError {
             return "Network is not available"
         case .passwordRejected:
             return "The password was not accepted"
+        case .twoFactorCodeRequired:
+            return "A 2FA code is required"
+        case .twoFactorLoginRejected:
+            return "The password or 2FA code was not accepted"
         }
     }
 
     /// Errors the user resolves by entering a password.
     var promptsForPassword: Bool {
-        self == .authenticationFailed || self == .passwordRejected
+        self == .authenticationFailed || self == .passwordRejected || needsTwoFactorCode
+    }
+
+    /// The password prompt must also ask for a 2FA code.
+    var needsTwoFactorCode: Bool {
+        self == .twoFactorCodeRequired || self == .twoFactorLoginRejected
     }
 
     /// Prompt text that names where the password is sent, so the user can check the address.
@@ -1295,6 +1322,12 @@ enum KVMError: Error, LocalizedError {
         switch self {
         case .passwordRejected:
             message = "\(target) did not accept the password. Check it and try again."
+        case .twoFactorLoginRejected:
+            message = "\(target) did not accept the password or 2FA code. Check both and try again with a current code."
+        case .twoFactorCodeRequired:
+            message = prefilled
+                ? "Enter the 2FA code to sign in to \(target) with the password saved in the Keychain."
+                : "Enter the password and 2FA code for \(target)."
         default:
             message = prefilled
                 ? "Sign in to \(target) with the password saved in the Keychain?"
