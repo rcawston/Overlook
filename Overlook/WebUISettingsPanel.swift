@@ -1216,6 +1216,7 @@ struct WebUISettingsPanel: View {
         applyTask?.cancel()
         applyTask = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
             await apply(config)
         }
     }
@@ -1226,9 +1227,16 @@ struct WebUISettingsPanel: View {
         do {
             let updated = try await client.setSystemConfig(config)
             await MainActor.run {
+                isApplying = false
+                guard kvmDeviceManager.glkvmClient === client else { return }
                 self.config = updated
                 inputManager.setGLKVMAbsoluteMouseMode(updated.isAbsoluteMouse)
-                isApplying = false
+                if let names = updated.portNames {
+                    inputManager.inputSources.portNames = names
+                }
+                if updated.isAbsoluteMouse != config.isAbsoluteMouse {
+                    recordError("The KVM did not apply the selected mouse mode.")
+                }
             }
         } catch {
             await MainActor.run {

@@ -65,6 +65,7 @@ struct GLKVMSystemConfig: Codable, Hashable {
     var videoProcessing: String
 
     enum CodingKeys: String, CodingKey {
+        case portNames = "port_names"
         case shortcuts
         case orientation
         case streamQuality = "stream_quality"
@@ -85,14 +86,9 @@ struct GLKVMSystemConfig: Codable, Hashable {
         case videoProcessing = "video_processing"
     }
 
-    private enum ReadOnlyKeys: String, CodingKey {
-        case portNames = "port_names"
-    }
-
     init(from decoder: Decoder) throws {
-        let readOnly = try decoder.container(keyedBy: ReadOnlyKeys.self)
-        portNames = try? readOnly.decode([String?].self, forKey: .portNames)
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        portNames = try container.decodeIfPresent([String?].self, forKey: .portNames)
         shortcuts = (try? container.decode([GLKVMSystemConfigShortcut].self, forKey: .shortcuts)) ?? []
         orientation = (try? container.decode(Int.self, forKey: .orientation)) ?? 0
         streamQuality = (try? container.decode(Int.self, forKey: .streamQuality)) ?? 1
@@ -463,22 +459,29 @@ final class GLKVMClient {
             responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
         )
 
+        guard response.ok else { throw ClientError.requestRejected }
         return response.result.config
     }
 
     func setSystemConfig(_ config: GLKVMSystemConfig) async throws -> GLKVMSystemConfig {
-        let encoder = JSONEncoder()
-        let body = try encoder.encode(config)
+        var config = config
+        let current = try await getSystemConfig()
+        if config.portNames != nil && current.portNames == nil {
+            throw ClientError.decodingFailed
+        }
+        config.portNames = current.portNames
+        let body = try JSONEncoder().encode(config)
 
         let response = try await request(
             method: "POST",
             path: "api/system/set_config",
             body: body,
             contentType: "application/json",
-            responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
 
-        return response.result.config
+        guard response.ok else { throw ClientError.requestRejected }
+        return try await getSystemConfig()
     }
 
     func getStreamerState() async throws -> GLKVMStreamerState {
