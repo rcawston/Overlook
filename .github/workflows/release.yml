@@ -14,6 +14,8 @@ jobs:
     env:
       APP_NAME: Overlook
       BUNDLE_ID: com.rcawston.Overlook
+      # Only configured releases opt in. Never point a fork at the upstream feed.
+      SPARKLE_PUBLIC_KEY: ${{ !github.event.repository.fork && vars.SPARKLE_PUBLIC_KEY || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +47,11 @@ jobs:
             -scheme Overlook \
             -configuration Release \
             -destination "generic/platform=macOS" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -archivePath "$RUNNER_TEMP/Overlook.xcarchive" \
+            OVERLOOK_UPDATE_FEED_URL="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" \
+            OVERLOOK_SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             CODE_SIGN_STYLE=Manual \
@@ -75,19 +81,41 @@ jobs:
             --issuer "$ISSUER" \
             --wait
           xcrun stapler staple "$APP"
+          codesign --verify --deep --strict "$APP"
           codesign -dv --verbose=4 "$APP"
           spctl --assess --verbose=4 --type execute "$APP"
-          ditto -c -k --keepParent "$APP" "$GITHUB_WORKSPACE/${APP_NAME}.zip"
+          mkdir "$RUNNER_TEMP/release"
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/release/${APP_NAME}.zip"
+
+      - name: Prepare release notes for Sparkle
+        if: startsWith(github.ref, 'refs/tags/') && env.SPARKLE_PUBLIC_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/sparkle"
+          cp "$RUNNER_TEMP/release/Overlook.zip" "$RUNNER_TEMP/sparkle/"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$GITHUB_REF_NAME" --jq .body > "$RUNNER_TEMP/sparkle/Overlook.md"
+
+      - name: Sign the stapled ZIP and update feed
+        if: startsWith(github.ref, 'refs/tags/') && env.SPARKLE_PUBLIC_KEY != ''
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          bash scripts/generate-appcast.sh "$RUNNER_TEMP/SourcePackages/artifacts/sparkle/Sparkle/bin" \
+            "$RUNNER_TEMP/sparkle"
+          mv "$RUNNER_TEMP/sparkle/appcast.xml" "$RUNNER_TEMP/release/"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Overlook-signed
-          path: Overlook.zip
+          path: ${{ runner.temp }}/release/
 
       - name: GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: Overlook.zip
+          files: ${{ runner.temp }}/release/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
