@@ -35,7 +35,7 @@ Overlook stores session tokens and any password you choose to remember in the ma
 
 ## Build and connect
 
-1. On a Mac running **macOS 14 or later**, download or clone this repository. Open `Overlook.xcodeproj` in Xcode, choose the **Overlook** scheme, and select **Run**. Xcode resolves the pinned WebRTC package.
+1. On a Mac running **macOS 14 or later**, download or clone this repository. Open `Overlook.xcodeproj` in Xcode, choose the **Overlook** scheme, and select **Run**. Xcode resolves the pinned WebRTC and Sparkle packages.
 2. Open **Connections → Add Device…**, enter the KVM’s address and port, then select **Connect**. You can also use **Scan** on the local network.
 3. Click the remote video to take control. If macOS asks, allow Overlook in **System Settings → Privacy & Security → Accessibility**. Use **Connections → Connect automatically on launch** to choose or clear the startup KVM.
 
@@ -45,7 +45,15 @@ To build a personal installer for an Apple silicon or Intel Mac, run the followi
 bash scripts/package-local.sh
 ```
 
-The script verifies the app and embedded framework, then prints the location of the DMG in `.build/`. Open the DMG and drag **Overlook** to **Applications**. The personal build uses ad hoc signing and has no Apple notarization. Replacing an installed copy can prompt macOS to request Accessibility or Keychain approval again. [Overlook releases](https://github.com/rcawston/Overlook/releases)
+The script verifies the app and embedded frameworks, then prints the location of the DMG in `.build/`. Open the DMG and drag **Overlook** to **Applications**. The personal build uses ad hoc signing and has no Apple notarization. Replacing an installed copy can prompt macOS to request Accessibility or Keychain approval again.
+
+## Updating Overlook
+
+In releases with Sparkle enabled, choose **Overlook → Check for Updates…**. You can check without connecting to a KVM. Starting a manual check releases keyboard control so you can use the update window.
+
+Background checks are off by default. Turn them on in **Settings → Updates**. When a new release is available, the menu item changes to **Update Available…** without opening a window over your remote session. You choose when to download, install, and restart Overlook.
+
+If the menu item is missing, install a release with updates enabled from [GitHub Releases](https://github.com/rcawston/Overlook/releases) or rebuild from source. Older releases, local builds, and builds from forks have no update menu by default.
 
 ## Keyboard and clipboard
 
@@ -85,6 +93,7 @@ The pictured configuration is a Mac connected to a GL.iNet KVM displaying an Oma
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
 - Build verification and the ten standalone Swift test suites. [Development checks](docs/testing.md)
+- Signing keys and the GitHub Releases update feed. [Release setup](docs/updates.md)
 - The macOS Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License

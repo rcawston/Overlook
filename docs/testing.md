@@ -1,6 +1,6 @@
 # Development checks
 
-Run these commands from the repository root on a Mac with Xcode installed. The project pins WebRTC in `Package.resolved`. The app build uses that package. The standalone Swift tests use local fixtures.
+Run these commands from the repository root on a Mac with Xcode installed. The project pins WebRTC and Sparkle in `Package.resolved`. The standalone Swift tests use local fixtures.
 
 ## Build the app
 
@@ -67,6 +67,18 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
 )
 ```
 
+## Check in-app updates
+
+After the Release build above, run the following from the repository root.
+
+```bash
+bash Tests/check-updates.sh .build/Development
+```
+
+The script uses Python 3 and a disposable app with its own preferences and a temporary signing key. It checks manual check availability, opt-in and opt-out, and signatures on the ZIP and feed. It also checks that a mismatched key stops publication. The app reads one signed feed over loopback and verifies that the update changes the menu without showing a window. The test needs no KVM or GitHub credentials and leaves the installed app alone.
+
+See [release setup](updates.md) for the final checks on a signed release.
+
 ## Check the viewer on a Mac
 
 - Click the video, try ⌘Space in the remote desktop, and press the release shortcut shown in the viewer. Then check that ⌘Space opens the Mac launcher again. Repeat using the built-in keyboard and an external keyboard if available.
@@ -75,4 +87,4 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
 
 ## Check a personal installer
 
-Run `bash scripts/package-local.sh`. The script checks the app signature and both CPU architectures in the app and embedded WebRTC framework, then verifies the disk image. It prints the DMG path when finished. [Installation instructions](../README.md#build-and-connect)
+Run `bash scripts/package-local.sh`. The script checks the app signature and both CPU architectures in the app and embedded WebRTC and Sparkle frameworks, then verifies the disk image. It prints the DMG path when finished. [Installation instructions](../README.md#build-and-connect)
