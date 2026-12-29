@@ -10,6 +10,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case audio = "Audio"
     case appearance = "Appearance"
     case hardware = "KVM Hardware"
+    case updates = "Updates"
 
     var id: Self { self }
 
@@ -23,6 +24,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .audio: "speaker.wave.2.fill"
         case .appearance: "circle.lefthalf.filled"
         case .hardware: "cpu"
+        case .updates: "arrow.down.circle"
         }
     }
 
@@ -36,6 +38,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .audio: .pink
         case .appearance: .purple
         case .hardware: .gray
+        case .updates: .blue
         }
     }
 
@@ -49,6 +52,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
         case .hardware: "device fingerbot strength reset restart hid troubleshooting maintenance errors history"
+        case .updates: "check software version release automatic background download install"
         }
     }
 
@@ -62,6 +66,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 }
 
 struct WebUISettingsPanel: View {
+    @EnvironmentObject var updates: AppUpdates
     @EnvironmentObject var webRTCManager: WebRTCManager
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
@@ -171,7 +176,9 @@ struct WebUISettingsPanel: View {
         ("1", "Dark"),
     ]
 
-    private var matchingPages: [SettingsPage] { SettingsPage.matching(search) }
+    private var matchingPages: [SettingsPage] {
+        SettingsPage.matching(search).filter { $0 != .updates || updates.isAvailable }
+    }
     private var currentPage: SettingsPage? {
         matchingPages.contains(page) ? page : matchingPages.first
     }
@@ -213,6 +220,7 @@ struct WebUISettingsPanel: View {
                             case .audio: audioPage
                             case .appearance: appearancePage
                             case .hardware: hardwarePage
+                            case .updates: updatesPage
                             }
                         }
                         .formStyle(.grouped)
@@ -258,6 +266,33 @@ struct WebUISettingsPanel: View {
         }
         .task(id: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init)) {
             await load()
+        }
+    }
+
+    @ViewBuilder private var updatesPage: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                    Text("Overlook \(version)").fontWeight(.medium)
+                    if updates.updateAvailable {
+                        Text("A new version is available.").foregroundStyle(.secondary)
+                    } else if let date = updates.lastCheck {
+                        Text("Last checked \(date.formatted(date: .abbreviated, time: .shortened))")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                UpdateCheckButton(updates: updates, input: inputManager)
+            }
+        }
+        Section {
+            Toggle("Check for updates automatically", isOn: Binding(
+                get: { updates.checksAutomatically },
+                set: { updates.setAutomaticChecks($0) }
+            ))
+        } footer: {
+            Text("Background checks use GitHub Releases. A new version appears in the Overlook menu without interrupting your session. You choose when to install and restart.")
         }
     }
 

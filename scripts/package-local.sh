@@ -7,7 +7,7 @@ mkdir -p "$build"
 stage=$(mktemp -d "$build/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
-# Ad hoc signatures have no Team ID for the embedded WebRTC framework.
+# Ad hoc signatures have no Team ID for the embedded frameworks.
 # Keep this exception out of the project's Developer ID entitlements.
 entitlements="$stage/Local.entitlements"
 cp Overlook/Overlook.entitlements "$entitlements"
@@ -22,7 +22,9 @@ xcodebuild -project Overlook.xcodeproj -scheme Overlook -configuration Release \
 
 app="$build/DerivedData/Build/Products/Release/Overlook.app"
 codesign --verify --deep --strict --verbose=2 "$app"
-for binary in "$app/Contents/MacOS/Overlook" "$app/Contents/Frameworks/WebRTC.framework/WebRTC"; do
+for binary in "$app/Contents/MacOS/Overlook" \
+              "$app/Contents/Frameworks/WebRTC.framework/WebRTC" \
+              "$app/Contents/Frameworks/Sparkle.framework/Sparkle"; do
     architectures=$(lipo -archs "$binary")
     for arch in arm64 x86_64; do
         if [[ " $architectures " != *" $arch "* ]]; then

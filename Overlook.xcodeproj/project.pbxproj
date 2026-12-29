@@ -21,6 +21,8 @@
 		01000014 /* TailscaleManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000014 /* TailscaleManager.swift */; };
 		01000015 /* GLKVMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000015 /* GLKVMClient.swift */; };
 		01000016 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 14000001 /* WebRTC */; };
+		AC7AEBC1567743568F286401 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = AC7AEBC1567743568F286402 /* Sparkle */; };
+		AC7AEBC1567743568F286404 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7AEBC1567743568F286405 /* AppUpdates.swift */; };
 		01000017 /* WebUISettingsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000016 /* WebUISettingsPanel.swift */; };
 		01000018 /* OCRViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000017 /* OCRViews.swift */; };
 		01000019 /* ConnectSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000018 /* ConnectSheets.swift */; };
@@ -50,6 +52,7 @@
 		02000005 /* Overlook.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Overlook.entitlements; sourceTree = "<group>"; };
 		02000023 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		02000006 /* WebRTCManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCManager.swift; sourceTree = "<group>"; };
+		AC7AEBC1567743568F286405 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdates.swift; sourceTree = "<group>"; };
 		02000007 /* InputManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputManager.swift; sourceTree = "<group>"; };
 		02000008 /* OCRManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRManager.swift; sourceTree = "<group>"; };
 		02000009 /* KVMDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMDeviceManager.swift; sourceTree = "<group>"; };
@@ -89,6 +92,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				01000016 /* WebRTC in Frameworks */,
+				AC7AEBC1567743568F286401 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -117,6 +121,7 @@
 				02000016 /* WebUISettingsPanel.swift */,
 				02000015 /* GLKVMClient.swift */,
 				02000006 /* WebRTCManager.swift */,
+				AC7AEBC1567743568F286405 /* AppUpdates.swift */,
 				0200001C /* CoreAudioDevices.swift */,
 				0200001D /* WebRTCAudioDevice.swift */,
 				02000021 /* WebRTCFactoryBuilder.m */,
@@ -173,6 +178,7 @@
 			name = Overlook;
 			packageProductDependencies = (
 				14000001 /* WebRTC */,
+				AC7AEBC1567743568F286402 /* Sparkle */,
 			);
 			productName = Overlook;
 			productReference = 03000001 /* Overlook.app */;
@@ -205,6 +211,7 @@
 			mainGroup = 05000001;
 			packageReferences = (
 				15000001 /* XCRemoteSwiftPackageReference "WebRTC" */,
+				AC7AEBC1567743568F286403 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			productRefGroup = 05000003 /* Products */;
 			projectDirPath = "";
@@ -242,6 +249,7 @@
 				01000019 /* ConnectSheets.swift in Sources */,
 				01000015 /* GLKVMClient.swift in Sources */,
 				01000006 /* WebRTCManager.swift in Sources */,
+				AC7AEBC1567743568F286404 /* AppUpdates.swift in Sources */,
 				0100001D /* CoreAudioDevices.swift in Sources */,
 				0100001E /* WebRTCAudioDevice.swift in Sources */,
 				0100001F /* WebRTCFactoryBuilder.m in Sources */,
@@ -486,6 +494,14 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		AC7AEBC1567743568F286403 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.11.1;
+			};
+		};
 		15000001 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/stasel/WebRTC";
@@ -497,6 +513,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		AC7AEBC1567743568F286402 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC7AEBC1567743568F286403 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
 		14000001 /* WebRTC */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 15000001 /* XCRemoteSwiftPackageReference "WebRTC" */;

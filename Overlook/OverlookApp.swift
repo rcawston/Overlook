@@ -17,11 +17,15 @@ struct OverlookApp: App {
                 .environmentObject(appDelegate.ocrManager)
                 .environmentObject(appDelegate.kvmDeviceManager)
                 .environmentObject(appDelegate.sessionRecovery)
+                .environmentObject(appDelegate.updates)
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)
         .windowResizability(.automatic)
         .commands {
+            CommandGroup(after: .appInfo) {
+                UpdateCheckButton(updates: appDelegate.updates, input: appDelegate.inputManager)
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
                     NotificationCenter.default.post(name: .overlookOpenSettings, object: nil)
@@ -31,6 +35,21 @@ struct OverlookApp: App {
             WindowSizeCommands()
             CleanViewCommands()
             InputModeCommands()
+        }
+    }
+}
+
+struct UpdateCheckButton: View {
+    @ObservedObject var updates: AppUpdates
+    let input: InputManager
+
+    var body: some View {
+        if updates.isAvailable {
+            Button(updates.menuTitle) {
+                input.releaseExclusiveControl()
+                updates.checkForUpdates()
+            }
+            .disabled(!updates.canCheck)
         }
     }
 }
@@ -111,6 +130,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let ocrManager = OCRManager()
     let kvmDeviceManager = KVMDeviceManager()
     let sessionRecovery = SessionRecovery()
+    let updates = AppUpdates()
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         menuBarAgent = MenuBarAgent(
@@ -122,6 +142,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         menuBarAgent?.setup()
+        updates.start()
         
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)
@@ -132,7 +153,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
-        let windows = NSApp.windows
+        // A pending update has a hidden window that can become key. Never restore it as the viewer.
+        let windows = NSApp.windows.filter { !AppUpdates.ownsWindow($0) }
         let candidate = windows.first(where: { $0.canBecomeKey && $0.isVisible }) ?? windows.first(where: { $0.canBecomeKey })
         candidate?.makeKeyAndOrderFront(nil)
     }

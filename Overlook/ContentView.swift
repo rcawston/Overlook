@@ -1640,4 +1640,5 @@ struct ConnectionsPopoverView: View {
         .environmentObject(OCRManager())
         .environmentObject(KVMDeviceManager())
         .environmentObject(SessionRecovery())
+        .environmentObject(AppUpdates())
 }
