@@ -14,6 +14,8 @@ Use **Rename…** to change the displayed name. Spaces and hyphens are supported
 
 If a working session loses its video, signaling or input connection, Overlook retries the same KVM with increasing intervals. **Reconnect** retries immediately and **Disconnect** stops recovery. If credentials or the certificate need attention, choose **Reconnect** to review the prompt. After recovery, click the video to take keyboard control again.
 
+If the KVM reports that the remote computer sends no picture, Overlook shows **No Video Signal** and keeps the session open instead of reconnecting. This is normal when the remote display is off or asleep. Click the viewer, then move the mouse or press a key to wake it.
+
 ### Sign-in and device trust
 
 Session tokens are stored in the macOS Keychain. Passwords are saved per device only when you choose **Remember password in Keychain** and sign in successfully. A remembered password prefills the next sign-in prompt. Click **Connect** to send it. Forgetting the device deletes its saved credentials. Older tokens stored in preferences are migrated after a successful Keychain write.

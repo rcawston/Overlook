@@ -61,7 +61,7 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
   xcrun swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
     -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
     Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
-    Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
+    Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,SessionRecovery,ExclusiveKeyboard,InputManager}.swift \
     "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
   "$out/SessionSafety"
 )

@@ -180,9 +180,20 @@ struct GLKVMStreamerState: Decodable, Hashable {
         }
     }
 
+    /// The running streamer. Null while it is stopped.
+    struct Streamer: Decodable, Hashable {
+        struct Source: Decodable, Hashable {
+            /// False while the remote computer sends no picture.
+            let online: Bool?
+        }
+
+        let source: Source?
+    }
+
     let features: Features?
     let limits: Limits?
     let params: Params?
+    let streamer: Streamer?
 }
 
 struct GLKVMMSDPartitionDevice: Decodable, Hashable {

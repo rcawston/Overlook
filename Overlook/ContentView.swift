@@ -223,6 +223,10 @@ struct ContentView: View {
         .onAppear {
             applyAppAppearance()
             inputManager.setup(with: webRTCManager)
+            webRTCManager.readVideoSourceOnline = { [weak kvmDeviceManager] in
+                guard let client = kvmDeviceManager?.glkvmClient else { return nil }
+                return try? await client.getStreamerState().streamer?.source?.online
+            }
             inputManager.setGLKVMClient(kvmDeviceManager.glkvmClient)
 
             updateInputCaptureForUIOverlays()
@@ -334,7 +338,8 @@ struct ContentView: View {
             openSettings()
         }
         .onReceive(NotificationCenter.default.publisher(for: .overlookSelectTextToCopy)) { note in
-            guard let window = note.object as? NSWindow, windowRef === window, canSelectScreenText else { return }
+            guard let window = note.object as? NSWindow, windowRef === window, canSelectScreenText,
+                  !webRTCManager.hasNoVideoSignal else { return }
             isOCRModeEnabled = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .overlookToggleCleanView)) { note in
@@ -472,7 +477,7 @@ struct ContentView: View {
             devicesOpen: showingConnections, canFit: webRTCManager.videoSize != nil,
             selectingText: isOCRModeEnabled, viewOnly: isViewOnly,
             canTypeClipboard: canSelectScreenText && !isOCRModeEnabled && inputManager.canTypeMacClipboard,
-            canCopyScreenText: canSelectScreenText,
+            canCopyScreenText: canSelectScreenText && !webRTCManager.hasNoVideoSignal,
             shortcuts: inputManager.remoteKeyboardShortcuts,
             microphoneOn: webRTCManager.micEnabled,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
@@ -487,7 +492,7 @@ struct ContentView: View {
                     inputManager.typeMacClipboard(in: window, to: client)
                 }
             case .copyText:
-                if canSelectScreenText { isOCRModeEnabled.toggle() }
+                if canSelectScreenText, !webRTCManager.hasNoVideoSignal { isOCRModeEnabled.toggle() }
             case .viewOnly: setViewOnly(!isViewOnly)
             case .audio: showingAudio = true
             case .media: openMediaLibrary()
