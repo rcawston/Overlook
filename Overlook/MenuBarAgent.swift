@@ -319,6 +319,7 @@ class MenuBarAgent: NSObject, ObservableObject {
 
         let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 28 + codeRowHeight, width: 260, height: 22))
         passwordField.placeholderString = "Password"
+        passwordField.contentType = .password
         passwordField.stringValue = prefill ?? ""
 
         let codeField = NSTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
@@ -543,6 +544,7 @@ class MenuBarAgent: NSObject, ObservableObject {
 
         let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
         passwordField.placeholderString = "Password (optional)"
+        passwordField.contentType = .password
 
         view.addSubview(hostField)
         view.addSubview(portField)
