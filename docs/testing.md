@@ -15,7 +15,7 @@ done
 
 The same two configurations run in GitHub Actions. [Xcode workflow](../.github/workflows/objective-c-xcode.yml)
 
-## Run the ten Swift suites
+## Run the eleven Swift suites
 
 Paste the following into Bash. Each test executable prints its result and exits with an error on failure. Binaries go into a new temporary directory.
 
@@ -38,6 +38,7 @@ Paste the following into Bash. Each test executable prints its result and exits 
   check SessionRecovery Overlook/SessionRecovery.swift
   check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
   check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
+  check SignIn "${shared[@]}"
   check ATXPower "${shared[@]}"
   check ATXClient "${shared[@]}"
   check SystemConfig "${shared[@]}"
@@ -45,7 +46,7 @@ Paste the following into Bash. Each test executable prints its result and exits 
 )
 ```
 
-The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, ATX state and requests, device settings saves, and virtual-drive transfers. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
+The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, 2FA sign-in and saved passwords, ATX state and requests, device settings saves, and virtual-drive transfers. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
 ## Check the microphone preference with WebRTC
 

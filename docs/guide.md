@@ -16,6 +16,8 @@ If a working session loses its video, signaling or input connection, Overlook re
 
 ### Sign-in and device trust
 
+If the device has two-factor authentication (2FA) turned on, the sign-in prompt also asks for the current code from your authenticator app. Connecting with only a password opens that prompt next. The code is never saved. After a refused sign-in the remembered password is kept, because the device does not say whether the password or the code was wrong.
+
 Session tokens are stored in the macOS Keychain. Passwords are saved per device only when you choose **Remember password in Keychain** and sign in successfully. A remembered password prefills the next sign-in prompt. Click **Connect** to send it. Forgetting the device deletes its saved credentials. Older tokens stored in preferences are migrated after a successful Keychain write.
 
 #### Certificate pinning
