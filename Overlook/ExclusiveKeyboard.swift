@@ -1,6 +1,22 @@
 import AppKit
 import Carbon
 
+/// AppKit's local monitor sees keys from every window, including Sparkle and its dialogs.
+@MainActor
+final class ViewerKeyboardFocus {
+    private let viewers = NSHashTable<NSWindow>.weakObjects()
+
+    func register(_ window: NSWindow) {
+        viewers.add(window)
+    }
+
+    func accepts(eventWindow: NSWindow?, keyWindow: NSWindow?) -> Bool {
+        guard let keyWindow, viewers.contains(keyWindow) else { return false }
+        // Modifier events can lack a window. An explicit target must match the focused viewer.
+        return eventWindow == nil || eventWindow === keyWindow
+    }
+}
+
 /// Only active between a click on the live video and release. Ordinary typing stays
 /// in AppKit's local monitor. Modified shortcuts have to arrive before macOS hotkeys.
 @MainActor
@@ -28,7 +44,7 @@ final class ExclusiveKeyboard {
 
     static func hasFocus(in window: NSWindow?) -> Bool {
         guard let window else { return false }
-        return NSApp.isActive && window.isKeyWindow && window.isVisible &&
+        return NSApp.isActive && NSApp.keyWindow === window && window.isKeyWindow && window.isVisible &&
             window.attachedSheet == nil && NSApp.modalWindow == nil
     }
 
