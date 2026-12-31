@@ -170,6 +170,7 @@ struct ManualConnectSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Password").fontWeight(.medium)
                     SecureField("Optional", text: $password).accessibilityLabel("Password")
+                        .textContentType(.password)
                 }
             }
             Divider()
@@ -218,7 +219,9 @@ struct PasswordPromptSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             SheetHeading(title: "Sign in to the KVM", symbol: "lock.fill", detail: message)
             SecureField("Password", text: $password)
-                .textFieldStyle(.roundedBorder).controlSize(.large).focused($focusedField, equals: .password)
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                .textContentType(.password)
+                .focused($focusedField, equals: .password)
             if needsTwoFactorCode {
                 TextField("2FA code", text: $twoFactorCode)
                     .textFieldStyle(.roundedBorder).controlSize(.large)

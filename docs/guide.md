@@ -20,6 +20,8 @@ If the device has two-factor authentication (2FA) turned on, the sign-in prompt 
 
 Session tokens are stored in the macOS Keychain. Passwords are saved per device only when you choose **Remember password in Keychain** and sign in successfully. A remembered password prefills the next sign-in prompt. Click **Connect** to send it. Forgetting the device deletes its saved credentials. Older tokens stored in preferences are migrated after a successful Keychain write.
 
+You can also fill the password from Apple Passwords or another password manager. Turn it on in **System Settings > General > AutoFill & Passwords**, then use AutoFill in the password field. macOS does not know which device you are signing in to, so you may have to search for its entry. macOS may not offer the 2FA code. Copy it from your password manager and paste it.
+
 #### Certificate pinning
 
 On the first successful HTTPS connection to a host and port, Overlook records the device certificate’s SHA-256 fingerprint. Subsequent API, keyboard and streaming connections to that address must present the same certificate. A different certificate opens **Device Certificate Changed** before credentials are sent. An open session to that address closes immediately, including when you choose **Cancel**. A firmware update or device reset can cause a change. Verify the fingerprint with the device before choosing **Trust New Certificate**. On a GLKVM with SSH access, the following command prints the device fingerprint.
