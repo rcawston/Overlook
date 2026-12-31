@@ -192,40 +192,55 @@ struct ManualConnectSheet: View {
 }
 
 struct PasswordPromptSheet: View {
-    @Binding var isPresented: Bool
     @Binding var password: String
+    @Binding var twoFactorCode: String
     @Binding var rememberPassword: Bool
 
+    let needsTwoFactorCode: Bool
     let message: String
 
     let onCancel: () -> Void
     let onConnect: () -> Void
 
-    @FocusState private var passwordFocused: Bool
+    private enum Field {
+        case password
+        case twoFactorCode
+    }
+
+    @FocusState private var focusedField: Field?
+
+    private var isIncomplete: Bool {
+        password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (needsTwoFactorCode && twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SheetHeading(title: "Sign in to the KVM", symbol: "lock.fill", detail: message)
             SecureField("Password", text: $password)
-                .textFieldStyle(.roundedBorder).controlSize(.large).focused($passwordFocused)
+                .textFieldStyle(.roundedBorder).controlSize(.large).focused($focusedField, equals: .password)
+            if needsTwoFactorCode {
+                TextField("2FA code", text: $twoFactorCode)
+                    .textFieldStyle(.roundedBorder).controlSize(.large)
+                    .textContentType(.oneTimeCode)
+                    .focused($focusedField, equals: .twoFactorCode)
+            }
             Toggle("Remember password in Keychain", isOn: $rememberPassword)
             Divider()
             HStack {
                 Spacer()
                 Button("Cancel") {
                     onCancel()
-                    isPresented = false
                 }
                 .keyboardShortcut(.cancelAction)
                 Button("Connect") {
                     onConnect()
-                    isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isIncomplete)
             }
         }
         .padding(24).frame(width: 456)
-        .onAppear { passwordFocused = true }
+        .onAppear { focusedField = needsTwoFactorCode && !password.isEmpty ? .twoFactorCode : .password }
     }
 }

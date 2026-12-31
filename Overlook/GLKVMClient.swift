@@ -252,6 +252,10 @@ struct GLKVMAuthLoginResult: Decodable {
     }
 }
 
+struct GLKVMTwoFactorStatus: Decodable {
+    let enabled: Bool
+}
+
 final class GLKVMClient {
     enum ClientError: Error {
         case invalidBaseURL
@@ -319,8 +323,9 @@ final class GLKVMClient {
         defaultHTTPScheme(for: port) == "https" ? "wss" : "ws"
     }
 
-    convenience init(device: KVMDevice, allowInsecureTLS: Bool = true) throws {
-        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS)
+    convenience init(device: KVMDevice, allowInsecureTLS: Bool = true,
+                     configuration: URLSessionConfiguration = .default) throws {
+        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS, configuration: configuration)
     }
 
     private func makeURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
@@ -414,7 +419,28 @@ final class GLKVMClient {
         )
     }
 
-    func authLogin(user: String = "admin", password: String) async throws -> String {
+    /// Whether the device asks for a 2FA code at login. Answered without a session.
+    /// Firmware without this endpoint (404) does not use 2FA. Any other error reply says
+    /// nothing about 2FA and returns nil, which must not be read as "off".
+    func isTwoFactorEnabled() async throws -> Bool? {
+        do {
+            let response = try await request(
+                method: "GET",
+                path: "api/2fa/is_enabled",
+                responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
+            )
+            return response.ok ? response.result.enabled : nil
+        } catch ClientError.httpError(let statusCode, _) {
+            return statusCode == 404 ? false : nil
+        } catch ClientError.decodingFailed {
+            return nil
+        }
+    }
+
+    /// With 2FA enabled the device expects the code appended to the password, as its own
+    /// login page sends it.
+    func authLogin(user: String = "admin", password: String, twoFactorCode: String? = nil) async throws -> String {
+        let passwd = password + (twoFactorCode ?? "")
         let boundary = "----OverlookBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
 
         var body = Data()
@@ -423,7 +449,7 @@ final class GLKVMClient {
         body.append("\(user)\r\n".data(using: .utf8) ?? Data())
         body.append("--\(boundary)\r\n".data(using: .utf8) ?? Data())
         body.append("Content-Disposition: form-data; name=\"passwd\"\r\n\r\n".data(using: .utf8) ?? Data())
-        body.append("\(password)\r\n".data(using: .utf8) ?? Data())
+        body.append("\(passwd)\r\n".data(using: .utf8) ?? Data())
         body.append("--\(boundary)--\r\n".data(using: .utf8) ?? Data())
 
         let url = try makeURL(path: "api/auth/login")

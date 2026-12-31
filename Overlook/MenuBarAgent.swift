@@ -306,7 +306,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         }
     }
 
-    private func promptForPassword(message: String, prefill: String?, rememberByDefault: Bool) -> (password: String, remember: Bool)? {
+    private func promptForPassword(message: String, prefill: String?, needsTwoFactorCode: Bool, rememberByDefault: Bool) -> (password: String, twoFactorCode: String, remember: Bool)? {
         let alert = NSAlert()
         alert.messageText = "Password Required"
         alert.informativeText = message
@@ -314,26 +314,34 @@ class MenuBarAgent: NSObject, ObservableObject {
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
 
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
+        let codeRowHeight: CGFloat = needsTwoFactorCode ? 28 : 0
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 50 + codeRowHeight))
 
-        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
+        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 28 + codeRowHeight, width: 260, height: 22))
         passwordField.placeholderString = "Password"
         passwordField.stringValue = prefill ?? ""
+
+        let codeField = NSTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 22))
+        codeField.placeholderString = "2FA code"
+        codeField.contentType = .oneTimeCode
 
         let rememberCheckbox = NSButton(checkboxWithTitle: "Remember password in Keychain", target: nil, action: nil)
         rememberCheckbox.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
         rememberCheckbox.state = rememberByDefault ? .on : .off
 
         view.addSubview(passwordField)
+        if needsTwoFactorCode {
+            view.addSubview(codeField)
+        }
         view.addSubview(rememberCheckbox)
         alert.accessoryView = view
-        alert.window.initialFirstResponder = passwordField
+        alert.window.initialFirstResponder = needsTwoFactorCode && prefill != nil ? codeField : passwordField
 
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return nil }
 
         let pw = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return pw.isEmpty ? nil : (pw, rememberCheckbox.state == .on)
+        return pw.isEmpty ? nil : (pw, codeField.stringValue, rememberCheckbox.state == .on)
     }
 
     private func showError(title: String, message: String) {
@@ -406,11 +414,13 @@ class MenuBarAgent: NSObject, ObservableObject {
         showMainWindow()
 
         var password = password
+        var twoFactorCode: String?
         var rememberPassword: Bool?
         while true {
             do {
                 let connected = try await kvmDeviceManager.connectToDevice(
-                    device, attempt: attempt, password: password, rememberPassword: rememberPassword)
+                    device, attempt: attempt, password: password, twoFactorCode: twoFactorCode,
+                    rememberPassword: rememberPassword)
                 await finishSessionConnect(connected, attempt: attempt)
             } catch let mismatch as DeviceCertificateMismatch {
                 guard kvmDeviceManager.isCurrentAttempt(attempt) else { return }
@@ -430,11 +440,14 @@ class MenuBarAgent: NSObject, ObservableObject {
                 // Prefill only; the password is sent when the user clicks Connect.
                 let savedPassword = kvmError == .passwordRejected ? nil : await kvmDeviceManager.savedPassword(for: device)
                 guard kvmDeviceManager.isCurrentAttempt(attempt), let entry = promptForPassword(
-                    message: kvmError.passwordPromptMessage(for: device, prefilled: savedPassword != nil),
-                    prefill: savedPassword,
+                    message: kvmError.passwordPromptMessage(for: device, prefilled: password == nil && savedPassword != nil),
+                    // With 2FA, keep what was typed: the code may be what was missing or wrong.
+                    prefill: (kvmError.needsTwoFactorCode ? password : nil) ?? savedPassword,
+                    needsTwoFactorCode: kvmError.needsTwoFactorCode,
                     rememberByDefault: rememberPassword ?? kvmDeviceManager.hasSavedPassword(for: device)
                 ) else { return }
                 password = entry.password
+                twoFactorCode = entry.twoFactorCode
                 rememberPassword = entry.remember
                 continue
             } catch {
