@@ -301,8 +301,9 @@ final class GLKVMClient {
         defaultHTTPScheme(for: port) == "https" ? "wss" : "ws"
     }
 
-    convenience init(device: KVMDevice, allowInsecureTLS: Bool = true) throws {
-        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS)
+    convenience init(device: KVMDevice, allowInsecureTLS: Bool = true,
+                     configuration: URLSessionConfiguration = .default) throws {
+        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS, configuration: configuration)
     }
 
     private func makeURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
@@ -397,18 +398,20 @@ final class GLKVMClient {
     }
 
     /// Whether the device asks for a 2FA code at login. Answered without a session.
-    /// Firmware without this endpoint counts as not using 2FA.
-    func isTwoFactorEnabled() async throws -> Bool {
+    /// Firmware without this endpoint (404) does not use 2FA. Any other error reply says
+    /// nothing about 2FA and returns nil, which must not be read as "off".
+    func isTwoFactorEnabled() async throws -> Bool? {
         do {
-            return try await request(
+            let response = try await request(
                 method: "GET",
                 path: "api/2fa/is_enabled",
                 responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
-            ).result.enabled
-        } catch ClientError.httpError(let statusCode, _) where statusCode < 500 {
-            return false
+            )
+            return response.ok ? response.result.enabled : nil
+        } catch ClientError.httpError(let statusCode, _) {
+            return statusCode == 404 ? false : nil
         } catch ClientError.decodingFailed {
-            return false
+            return nil
         }
     }
 

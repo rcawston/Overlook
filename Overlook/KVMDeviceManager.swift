@@ -57,10 +57,14 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private let deviceDefaults: UserDefaults
 
     private let credentials: any DeviceCredentialStoring
+    /// Tests replace this to answer device requests in memory.
+    private let clientConfiguration: URLSessionConfiguration
 
-    init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring) {
+    init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring,
+         clientConfiguration: URLSessionConfiguration = .default) {
         self.deviceDefaults = deviceDefaults
         self.credentials = credentials
+        self.clientConfiguration = clientConfiguration
         super.init()
         loadPersistedDevices()
         if let address = deviceDefaults.string(forKey: Self.automaticConnectionKey), !address.isEmpty {
@@ -770,7 +774,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// `rememberPassword` applies only after a successful login with `password`:
     /// `true` saves it in the Keychain, `false` removes a saved one, `nil` changes nothing.
-    /// `twoFactorCode` is only sent if the device has 2FA enabled, and is never saved.
+    /// `twoFactorCode` is not sent if the device has 2FA off, and is never saved.
     @discardableResult
     func connectToDevice(_ device: KVMDevice, attempt: UUID, authToken: String? = nil, password: String? = nil,
                          twoFactorCode: String? = nil, rememberPassword: Bool? = nil,
@@ -805,7 +809,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         try checkAttempt(attempt)
-        guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true) else {
+        guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true, configuration: clientConfiguration) else {
             throw KVMError.connectionFailed
         }
 
@@ -816,11 +820,12 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             throw mismatch
         } catch {
             try checkAttempt(attempt)
+            // nil if the device did not give a usable answer.
             let needsTwoFactorCode = try await client.isTwoFactorEnabled()
             try checkAttempt(attempt)
             if let password, !password.isEmpty {
-                let code = needsTwoFactorCode ? (twoFactorCode ?? "").filter { !$0.isWhitespace } : ""
-                if needsTwoFactorCode, code.isEmpty {
+                let code = needsTwoFactorCode == false ? "" : (twoFactorCode ?? "").filter { !$0.isWhitespace }
+                if needsTwoFactorCode == true, code.isEmpty {
                     // The login would fail without the code, so the password is not sent.
                     throw KVMError.twoFactorCodeRequired
                 }
@@ -829,7 +834,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                     token = try await client.authLogin(user: user, password: password, twoFactorCode: code)
                 } catch GLKVMClient.ClientError.httpError(let statusCode, _) where statusCode < 500 {
                     try checkAttempt(attempt)
-                    if needsTwoFactorCode {
+                    if needsTwoFactorCode != false {
                         // The device does not say which of the two was wrong, so a saved
                         // password is kept: a mistyped or expired code is more likely.
                         throw KVMError.twoFactorLoginRejected
@@ -851,7 +856,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
                 finalDevice = updated
             } else {
-                throw needsTwoFactorCode ? KVMError.twoFactorCodeRequired : KVMError.authenticationFailed
+                throw needsTwoFactorCode == true ? KVMError.twoFactorCodeRequired : KVMError.authenticationFailed
             }
         }
 
@@ -1279,7 +1284,7 @@ enum KVMError: Error, LocalizedError {
     case passwordRejected
     /// The device has 2FA enabled and no code was given.
     case twoFactorCodeRequired
-    /// The device has 2FA enabled and refused the password or the code.
+    /// The device refused the password or the code, and 2FA is on or could not be checked.
     case twoFactorLoginRejected
     
     var errorDescription: String? {
