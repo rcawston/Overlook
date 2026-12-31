@@ -17,6 +17,7 @@ class InputManager: ObservableObject {
     private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
     private var glkvmWebSocketWatchTask: Task<Void, Never>?
     private var keyEventMonitor: Any?
+    let keyboardFocus = ViewerKeyboardFocus()
     private var mouseEventMonitor: Any?
     @Published private var exclusiveKeyboard: ExclusiveKeyboard?
     @Published var keyboardCaptureError: String?
@@ -521,6 +522,13 @@ class InputManager: ObservableObject {
         
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
+            // Return local events untouched, before handling shortcuts or consuming the key.
+            let keyWindow = NSApp.keyWindow
+            guard self.keyboardFocus.accepts(eventWindow: event.window, keyWindow: keyWindow),
+                  ExclusiveKeyboard.hasFocus(in: keyWindow) else {
+                self.releaseExclusiveControl()
+                return event
+            }
             if let keyboard = self.exclusiveKeyboard {
                 guard keyboard.hasFocus, self.canControlVideo else {
                     self.releaseExclusiveControl()

@@ -48,6 +48,10 @@ struct AppUpdatesTests {
             precondition(!NSApp.windows.contains(where: { $0.isVisible }))
             // “Show Overlook” must not pick Sparkle's hidden alert as the viewer.
             precondition(!NSApp.windows.contains { $0.canBecomeKey && !AppUpdates.ownsWindow($0) })
+            guard let alert = NSApp.windows.first(where: { AppUpdates.ownsWindow($0) }) else {
+                fatalError("Expected Sparkle to prepare the update window")
+            }
+            checkKeyboardFocus(alert: alert)
             updates.standardUserDriverWillFinishUpdateSession()
             precondition(!updates.updateAvailable)
             print("Scheduled update reached the menu without showing a window.")
@@ -78,6 +82,25 @@ struct AppUpdatesTests {
             precondition(UserDefaults.standard.bool(forKey: "SUEnableAutomaticChecks") == enabled)
         }
         print("Manual checks, opt-in and opt-out passed.")
+    }
+
+    @MainActor private static func checkKeyboardFocus(alert: NSWindow) {
+        let focus = ViewerKeyboardFocus()
+        let viewer = NSWindow()
+        let otherViewer = NSWindow()
+        focus.register(viewer)
+        focus.register(otherViewer)
+        // Simulate key-window transitions without activating the app or sending system events.
+        precondition(focus.accepts(eventWindow: viewer, keyWindow: viewer))
+        precondition(!focus.accepts(eventWindow: alert, keyWindow: alert))
+        precondition(!focus.accepts(eventWindow: nil, keyWindow: alert))
+        precondition(!focus.accepts(eventWindow: viewer, keyWindow: alert))
+        precondition(!focus.accepts(eventWindow: alert, keyWindow: viewer))
+        precondition(!focus.accepts(eventWindow: viewer, keyWindow: nil))
+        precondition(!focus.accepts(eventWindow: viewer, keyWindow: otherViewer))
+        precondition(focus.accepts(eventWindow: nil, keyWindow: otherViewer))
+        precondition(focus.accepts(eventWindow: viewer, keyWindow: viewer))
+        print("Sparkle keys stayed local and viewer routing resumed on focus return.")
     }
 
     @MainActor private static func waitUntil(_ condition: () -> Bool) {

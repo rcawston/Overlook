@@ -78,6 +78,8 @@ bash Tests/check-updates.sh .build/Development
 
 The script uses Python 3 and a disposable app with its own preferences and a temporary signing key. It checks manual check availability, opt-in and opt-out, and signatures on the ZIP and feed. It also checks that a mismatched key stops publication. The app reads one signed feed over loopback and verifies that the update changes the menu without showing a window. The test needs no KVM or GitHub credentials and leaves the installed app alone.
 
+The test uses Sparkle’s real alert window to simulate key-window changes, including modifier events without a target window. On a configured build, check both keyboard modes with a connected viewer. Open **Overlook → Check for Updates…** and use Tab or Escape in the update window. The remote should receive no keys. Regular capture resumes when the viewer regains focus. Exclusive capture requires another click on the video.
+
 See [release setup](updates.md) for the final checks on a signed release.
 
 ## Check the viewer on a Mac

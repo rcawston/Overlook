@@ -286,7 +286,8 @@ struct ContentView: View {
 
     private func windowEvents(_ content: some View) -> some View {
         content
-        .onChange(of: windowRef) { _, newValue in
+        .onChange(of: windowRef, initial: true) { _, newValue in
+            if let newValue { inputManager.keyboardFocus.register(newValue) }
             isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
             showFullscreenControls = false
         }

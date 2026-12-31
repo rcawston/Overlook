@@ -14,7 +14,8 @@ ditto "$products/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 cp "$products/Overlook.app/Contents/Info.plist" "$plist"
 plutil -replace CFBundleIdentifier -string "org.overlook.tests.$(uuidgen)" "$plist"
 xcrun swiftc -F "$products" -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    Overlook/AppUpdates.swift Tests/AppUpdatesTests.swift -o "$contents/MacOS/Overlook"
+    Overlook/{AppUpdates,ExclusiveKeyboard,RemoteKeyboardShortcuts}.swift \
+    Tests/AppUpdatesTests.swift -o "$contents/MacOS/Overlook"
 codesign --force --sign - "$temp/Overlook.app"
 "$contents/MacOS/Overlook" --unconfigured
 

@@ -46,7 +46,7 @@ struct UpdateCheckButton: View {
     var body: some View {
         if updates.isAvailable {
             Button(updates.menuTitle) {
-                input.releaseExclusiveControl()
+                input.releaseHeldInput()
                 updates.checkForUpdates()
             }
             .disabled(!updates.canCheck)
