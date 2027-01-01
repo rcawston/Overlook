@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 #if canImport(WebRTC)
 import WebRTC
@@ -48,6 +49,7 @@ struct SessionSafetyTests {
         let suite = "Overlook.SessionSafety.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        checkStreamStatistics()
 #if canImport(WebRTC)
         try await checkMicrophone(defaults: defaults)
 #endif
@@ -131,6 +133,40 @@ struct SessionSafetyTests {
         while input.isPasteInProgress { await Task.yield() }
         precondition(input.pasteProgress == nil && input.pasteErrorMessage == nil)
         print("Late HID replies, replacement sessions, active paste cancellation, View Only and video reconnect passed.")
+    }
+
+    /// A repeated sample must not announce a change, or every observing view redraws each second.
+    @MainActor private static func checkStreamStatistics() {
+        let statistics = StreamStatistics()
+        var changes = 0
+        let observation = statistics.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        precondition(!statistics.isObserved)
+        statistics.beginObserving()
+        statistics.beginObserving()
+        statistics.endObserving()
+        precondition(statistics.isObserved)
+        statistics.endObserving()
+        statistics.endObserving()
+        precondition(!statistics.isObserved && changes == 0)
+
+        let video = StreamStatistics.Video(kbps: 900, jitterMs: 2)
+        for _ in 0..<3 {
+            statistics.setVideo(video)
+            statistics.setAudio(.init())
+            statistics.setLatency(0)
+        }
+        precondition(changes == 1 && statistics.video == video)
+        statistics.setLatency(12)
+        statistics.setAudio(.init(kbps: 64))
+        precondition(changes == 3)
+        statistics.reset()
+        precondition(changes == 6 && statistics.latency == 0)
+        precondition(statistics.video == .init() && statistics.audio == .init())
+        statistics.reset()
+        precondition(changes == 6)
+        print("Stream statistics published only changed samples.")
     }
 
 #if canImport(WebRTC)

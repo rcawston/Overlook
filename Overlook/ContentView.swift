@@ -158,20 +158,9 @@ struct ContentView: View {
                     devices: kvmDeviceManager.availableDevices,
                     connectedDevice: kvmDeviceManager.connectedDevice,
                     selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
-                    latency: webRTCManager.latency,
                     videoSize: webRTCManager.videoSize,
-                    inboundVideoKbps: webRTCManager.inboundVideoKbps,
                     inboundFps: webRTCManager.inboundFps,
-                    inboundVideoPlayoutDelayMs: webRTCManager.inboundVideoPlayoutDelayMs,
-                    inboundVideoJitterMs: webRTCManager.inboundVideoJitterMs,
-                    inboundVideoDecodeMs: webRTCManager.inboundVideoDecodeMs,
-                    inboundVideoPacketsLost: webRTCManager.inboundVideoPacketsLost,
-                    iceCurrentRoundTripTimeMs: webRTCManager.iceCurrentRoundTripTimeMs,
-                    inboundAudioKbps: webRTCManager.inboundAudioKbps,
-                    inboundAudioPlayoutDelayMs: webRTCManager.inboundAudioPlayoutDelayMs,
-                    inboundAudioJitterMs: webRTCManager.inboundAudioJitterMs,
-                    inboundAudioPacketsLost: webRTCManager.inboundAudioPacketsLost,
-                    audioIceCurrentRoundTripTimeMs: webRTCManager.audioIceCurrentRoundTripTimeMs,
+                    streamStatistics: webRTCManager.streamStatistics,
                     onScan: {
                         kvmDeviceManager.scanForDevices()
                     },
@@ -1417,22 +1406,10 @@ struct ConnectionsPopoverView: View {
     let devices: [KVMDevice]
     let connectedDevice: KVMDevice?
     let selectedDeviceHasSavedPassword: Bool
-    let latency: Int
 
     let videoSize: CGSize?
-    let inboundVideoKbps: Int?
     let inboundFps: Double?
-    let inboundVideoPlayoutDelayMs: Int?
-    let inboundVideoJitterMs: Int?
-    let inboundVideoDecodeMs: Int?
-    let inboundVideoPacketsLost: Int?
-    let iceCurrentRoundTripTimeMs: Int?
-
-    let inboundAudioKbps: Int?
-    let inboundAudioPlayoutDelayMs: Int?
-    let inboundAudioJitterMs: Int?
-    let inboundAudioPacketsLost: Int?
-    let audioIceCurrentRoundTripTimeMs: Int?
+    let streamStatistics: StreamStatistics
 
     let onScan: () -> Void
     let savedDeviceAddress: String?
@@ -1445,7 +1422,6 @@ struct ConnectionsPopoverView: View {
     let onClose: () -> Void
     let onSettings: () -> Void
 
-    @State private var showStatistics = false
     @State private var forgettingDevice: KVMDevice?
     @State private var forgettingPassword: KVMDevice?
 
@@ -1528,7 +1504,7 @@ struct ConnectionsPopoverView: View {
                     Label("Connected to \(active.displayName)", systemImage: "display")
                         .font(.headline).lineLimit(1).help(active.connectionString)
                 }
-                statistics
+                StreamStatisticsView(videoSize: videoSize, inboundFps: inboundFps, statistics: streamStatistics)
                 HStack(spacing: 8) {
                     Button(action: onSettings) { Label("KVM Hardware…", systemImage: "cpu") }
                         .help("Hardware settings for the connected KVM")
@@ -1595,31 +1571,41 @@ struct ConnectionsPopoverView: View {
             }
         }
     }
+}
 
-    private var statistics: some View {
+/// Observes the once-a-second readings itself, so a new sample redraws this view alone.
+private struct StreamStatisticsView: View {
+    let videoSize: CGSize?
+    let inboundFps: Double?
+    @ObservedObject var statistics: StreamStatistics
+
+    @State private var showStatistics = false
+
+    var body: some View {
+        let video = statistics.video
+        let audio = statistics.audio
         VStack(spacing: 12) {
             if let size = videoSize {
                 statistic("Resolution", "\(Int(size.width)) × \(Int(size.height))")
             }
             if let fps = inboundFps { statistic("Frame rate", "\(Int(fps.rounded())) fps") }
-            statistic("Latency", "\(latency) ms")
+            statistic("Latency", "\(statistics.latency) ms")
             Divider()
             DisclosureGroup(isExpanded: $showStatistics) {
                 VStack(spacing: 8) {
-                    metric("Video bitrate", inboundVideoKbps, "kbps")
-                    metric("Playout delay", inboundVideoPlayoutDelayMs)
-                    metric("Jitter", inboundVideoJitterMs)
-                    metric("Decode time", inboundVideoDecodeMs)
-                    metric("Packets lost", inboundVideoPacketsLost, "")
-                    metric("Round trip (ICE)", iceCurrentRoundTripTimeMs)
-                    if [inboundAudioKbps, inboundAudioPlayoutDelayMs, inboundAudioJitterMs,
-                        inboundAudioPacketsLost, audioIceCurrentRoundTripTimeMs].contains(where: { $0 != nil }) {
+                    metric("Video bitrate", video.kbps, "kbps")
+                    metric("Playout delay", video.playoutDelayMs)
+                    metric("Jitter", video.jitterMs)
+                    metric("Decode time", video.decodeMs)
+                    metric("Packets lost", video.packetsLost, "")
+                    metric("Round trip (ICE)", video.roundTripTimeMs)
+                    if audio != StreamStatistics.Audio() {
                         Divider()
-                        metric("Audio bitrate", inboundAudioKbps, "kbps")
-                        metric("Audio playout delay", inboundAudioPlayoutDelayMs)
-                        metric("Audio jitter", inboundAudioJitterMs)
-                        metric("Audio packets lost", inboundAudioPacketsLost, "")
-                        metric("Audio round trip", audioIceCurrentRoundTripTimeMs)
+                        metric("Audio bitrate", audio.kbps, "kbps")
+                        metric("Audio playout delay", audio.playoutDelayMs)
+                        metric("Audio jitter", audio.jitterMs)
+                        metric("Audio packets lost", audio.packetsLost, "")
+                        metric("Audio round trip", audio.roundTripTimeMs)
                     }
                 }
                 .padding(.top, 8).font(.callout)
@@ -1633,6 +1619,8 @@ struct ConnectionsPopoverView: View {
             }
         }
         .monospacedDigit()
+        .onAppear { statistics.beginObserving() }
+        .onDisappear { statistics.endObserving() }
     }
 
     @ViewBuilder private func metric(_ title: String, _ value: Int?, _ unit: String = "ms") -> some View {
