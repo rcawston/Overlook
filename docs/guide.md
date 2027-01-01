@@ -14,6 +14,8 @@ Use **Rename…** to change the displayed name. Spaces and hyphens are supported
 
 If a working session loses its video, signaling or input connection, Overlook retries the same KVM with increasing intervals. **Reconnect** retries immediately and **Disconnect** stops recovery. If credentials or the certificate need attention, choose **Reconnect** to review the prompt. After recovery, click the video to take keyboard control again.
 
+If the KVM reports that the remote computer sends no picture, Overlook shows **No Video Signal** and keeps the session open instead of reconnecting. This is normal when the remote display is off or asleep. Click the viewer, then move the mouse or press a key to wake it.
+
 ### Sign-in and device trust
 
 If the device has two-factor authentication (2FA) turned on, the sign-in prompt also asks for the current code from your authenticator app. Connecting with only a password opens that prompt next. The code is never saved. After a refused sign-in the remembered password is kept, because the device does not say whether the password or the code was wrong.

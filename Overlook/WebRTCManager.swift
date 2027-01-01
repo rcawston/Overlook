@@ -78,6 +78,8 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published var isConnecting = false
     @Published var hasEverConnectedToStream = false
     @Published var isStreamStalled = false
+    /// The KVM is reachable but the remote computer sends no picture, e.g. its display is asleep.
+    @Published var hasNoVideoSignal = false
     @Published private(set) var signalingLost = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
@@ -129,8 +131,11 @@ class WebRTCManager: NSObject, ObservableObject {
     private var connectedIceTime: CFTimeInterval?
     private var streamHealthTimer: Timer?
 
-    private let streamStallThresholdSeconds: CFTimeInterval = 3.0
-    private let initialFrameTimeoutSeconds: CFTimeInterval = 5.0
+    private var streamHealth = StreamHealth()
+    private var sourceCheckTask: Task<Void, Never>?
+
+    /// Asks the KVM whether its video source is online; nil if it cannot tell.
+    var readVideoSourceOnline: (@MainActor () async -> Bool?)?
     
     private var signalingSession: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
@@ -318,7 +323,7 @@ class WebRTCManager: NSObject, ObservableObject {
         }
 
         isConnecting = true
-        isStreamStalled = false
+        resetStreamHealth()
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         connectFailureMessage = nil
@@ -928,7 +933,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 let now = CACurrentMediaTime()
 
                 if self.isConnected == false {
-                    self.isStreamStalled = false
+                    self.resetStreamHealth()
                     self.lastVideoFrameAgeSeconds = nil
                     return
                 }
@@ -941,30 +946,51 @@ class WebRTCManager: NSObject, ObservableObject {
                     self.lastVideoFrameAgeSeconds = ageSeconds
                 }
 
-                if let age, age > self.streamStallThresholdSeconds {
-                    if self.isStreamStalled == false {
-                        self.isStreamStalled = true
-                        self.lastDisconnectReason = "Video stream stalled"
-                    }
-                    return
-                }
-
-                if lastFrame == nil,
-                   let connectedAt = self.connectedIceTime,
-                   now - connectedAt > self.initialFrameTimeoutSeconds {
-                    if self.isStreamStalled == false {
-                        self.isStreamStalled = true
-                        self.lastDisconnectReason = "Video stream stalled"
-                    }
-                    return
-                }
-
-                if self.isStreamStalled {
-                    self.isStreamStalled = false
-                    self.lastDisconnectReason = nil
-                }
+                self.streamHealth.update(now: now, lastFrame: lastFrame, connectedAt: self.connectedIceTime)
+                self.publishStreamHealth()
+                // A late answer about this interruption must not count towards the next one.
+                if self.streamHealth.state == .flowing { self.cancelSourceCheck() }
+                if self.streamHealth.shouldCheckSource(now: now) { self.checkVideoSource() }
             }
         }
+    }
+
+    private func checkVideoSource() {
+        guard sourceCheckTask == nil, let read = readVideoSourceOnline else { return }
+        let generation = streamGeneration
+        sourceCheckTask = Task { @MainActor [weak self] in
+            let online = await read()
+            guard !Task.isCancelled, let self, self.streamGeneration == generation else { return }
+            self.sourceCheckTask = nil
+            let now = CACurrentMediaTime()
+            self.streamHealth.sourceAnswered(online: online, now: now)
+            self.streamHealth.update(now: now, lastFrame: self.getLastVideoFrameTime(), connectedAt: self.connectedIceTime)
+            self.publishStreamHealth()
+        }
+    }
+
+    private func publishStreamHealth() {
+        let stalled = streamHealth.state == .stalled
+        let noSignal = streamHealth.state == .noSignal
+        if hasNoVideoSignal != noSignal {
+            hasNoVideoSignal = noSignal
+            NSLog("[Overlook video] remote video signal %@", noSignal ? "is off" : "check ended")
+        }
+        guard isStreamStalled != stalled else { return }
+        isStreamStalled = stalled
+        lastDisconnectReason = stalled ? "Video stream stalled" : nil
+    }
+
+    private func cancelSourceCheck() {
+        sourceCheckTask?.cancel()
+        sourceCheckTask = nil
+    }
+
+    private func resetStreamHealth() {
+        cancelSourceCheck()
+        streamHealth = StreamHealth()
+        if isStreamStalled { isStreamStalled = false }
+        if hasNoVideoSignal { hasNoVideoSignal = false }
     }
 
     private func measureStreamStats() async {
@@ -1343,7 +1369,7 @@ class WebRTCManager: NSObject, ObservableObject {
         isConnected = false
         isConnecting = false
         hasEverConnectedToStream = false
-        isStreamStalled = false
+        resetStreamHealth()
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         connectFailureMessage = nil
@@ -1658,6 +1684,8 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published var isConnecting = false
     @Published var hasEverConnectedToStream = false
     @Published var isStreamStalled = false
+    /// The KVM is reachable but the remote computer sends no picture, e.g. its display is asleep.
+    @Published var hasNoVideoSignal = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
     @Published var latency: Int = 0
@@ -1681,6 +1709,7 @@ final class WebRTCManager: NSObject, ObservableObject {
         isConnecting = false
         hasEverConnectedToStream = false
         isStreamStalled = false
+        hasNoVideoSignal = false
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         latency = 0

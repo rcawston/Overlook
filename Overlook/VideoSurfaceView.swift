@@ -112,6 +112,10 @@ struct VideoSurfaceView: View {
                     .foregroundColor(.white)
 #endif
 
+                if showsNoSignal {
+                    noSignalMessage
+                }
+
                 if isOCRModeEnabled {
                     OCRSelectionOverlay(
                         regions: ocrManager.recognizedRegions,
@@ -219,6 +223,43 @@ struct VideoSurfaceView: View {
             selectionTask?.cancel()
             ocrRegionsTask = nil
         }
+    }
+
+    private var showsNoSignal: Bool {
+        webRTCManager.hasNoVideoSignal && webRTCManager.isConnected && !isReconnecting &&
+            recoveryMessage == nil && !inputManager.isGLKVMWebSocketLost
+    }
+
+    /// Covers the last frame, which the video view keeps showing. Clicks and pointer movement
+    /// pass through to the video, because they are what wakes the remote display.
+    private var noSignalMessage: some View {
+        ZStack {
+            Color.black
+            VStack(spacing: 10) {
+                Image(systemName: "display")
+                    .font(.largeTitle)
+                Text("No Video Signal")
+                    .font(.headline)
+                Text(noSignalHint)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+            .padding()
+            .environment(\.colorScheme, .dark)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var noSignalHint: String {
+        let state = "The KVM is connected, but the remote display is off or asleep."
+        if isViewOnly { return "\(state) Turn off View Only to wake it." }
+        if inputManager.usesExclusiveKeyboard, !inputManager.hasExclusiveControl {
+            return "\(state) Click here, then move the mouse or press a key to wake it."
+        }
+        return "\(state) Move the mouse or press a key to wake it."
     }
 
     @ViewBuilder

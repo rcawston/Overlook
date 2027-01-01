@@ -92,3 +92,60 @@ final class SessionRecovery: ObservableObject {
         }
     }
 }
+
+/// Tells a remote display that is off or asleep from a broken stream. Both stop the frames, but
+/// only the second is fixed by reconnecting, and input has to stay available to wake the first.
+struct StreamHealth {
+    enum State { case flowing, checking, noSignal, stalled }
+
+    static let frameTimeout: TimeInterval = 3
+    static let firstFrameTimeout: TimeInterval = 5
+    /// How long to wait for the KVM's answer before treating missing frames as a broken stream.
+    static let answerTimeout: TimeInterval = 3
+    /// How long "no signal" outlives the last offline answer, so video can resume by itself.
+    static let resumeGrace: TimeInterval = 5
+    static let checkInterval: TimeInterval = 2
+
+    private(set) var state = State.flowing
+    private var overdueSince: TimeInterval?
+    private var offlineAt: TimeInterval?
+    private var sourceIsOnline = false
+    private var lastCheck: TimeInterval?
+
+    mutating func update(now: TimeInterval, lastFrame: TimeInterval?, connectedAt: TimeInterval?) {
+        let overdue = if let lastFrame {
+            now - lastFrame > Self.frameTimeout
+        } else if let connectedAt {
+            now - connectedAt > Self.firstFrameTimeout
+        } else {
+            false
+        }
+        guard overdue else {
+            self = StreamHealth()
+            return
+        }
+        let since = overdueSince ?? now
+        overdueSince = since
+        if let offlineAt, now - offlineAt <= Self.resumeGrace {
+            state = .noSignal
+        } else if offlineAt == nil, !sourceIsOnline, now - since < Self.answerTimeout {
+            state = .checking
+        } else {
+            state = .stalled
+        }
+    }
+
+    /// True when the KVM should be asked about its video source; counts as asking.
+    mutating func shouldCheckSource(now: TimeInterval) -> Bool {
+        guard state != .flowing, lastCheck.map({ now - $0 >= Self.checkInterval }) ?? true else { return false }
+        lastCheck = now
+        return true
+    }
+
+    /// `online` is nil if the KVM did not answer or does not report its source.
+    mutating func sourceAnswered(online: Bool?, now: TimeInterval) {
+        guard state != .flowing, let online else { return }
+        sourceIsOnline = online
+        if !online { offlineAt = now }
+    }
+}
