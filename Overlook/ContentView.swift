@@ -248,6 +248,10 @@ struct ContentView: View {
         }
         .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
         .onChange(of: isOCRModeEnabled) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: webRTCManager.hasNoVideoSignal) { _, noSignal in
+            // Selection would read the last frame, and it blocks the input that wakes the display.
+            if noSignal { isOCRModeEnabled = false }
+        }
         .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
         .onChange(of: kvmDeviceManager.connectedDevice ?? selectedDevice) { _, target in
             webRTCManager.selectAudioDevice(target)

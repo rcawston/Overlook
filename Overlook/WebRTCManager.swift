@@ -948,6 +948,8 @@ class WebRTCManager: NSObject, ObservableObject {
 
                 self.streamHealth.update(now: now, lastFrame: lastFrame, connectedAt: self.connectedIceTime)
                 self.publishStreamHealth()
+                // A late answer about this interruption must not count towards the next one.
+                if self.streamHealth.state == .flowing { self.cancelSourceCheck() }
                 if self.streamHealth.shouldCheckSource(now: now) { self.checkVideoSource() }
             }
         }
@@ -979,9 +981,13 @@ class WebRTCManager: NSObject, ObservableObject {
         lastDisconnectReason = stalled ? "Video stream stalled" : nil
     }
 
-    private func resetStreamHealth() {
+    private func cancelSourceCheck() {
         sourceCheckTask?.cancel()
         sourceCheckTask = nil
+    }
+
+    private func resetStreamHealth() {
+        cancelSourceCheck()
         streamHealth = StreamHealth()
         if isStreamStalled { isStreamStalled = false }
         if hasNoVideoSignal { hasNoVideoSignal = false }
