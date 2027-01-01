@@ -41,27 +41,68 @@ struct InputEvent: Codable {
     }
 }
 
+/// Readings sampled once a second during a session. They are published apart from
+/// `WebRTCManager` so that a new sample redraws the statistics panel and not every view
+/// that observes the manager.
+@MainActor
+final class StreamStatistics: ObservableObject {
+    struct Video: Equatable {
+        var kbps: Int?
+        var playoutDelayMs: Int?
+        var jitterMs: Int?
+        var decodeMs: Int?
+        var packetsLost: Int?
+        var roundTripTimeMs: Int?
+    }
+
+    struct Audio: Equatable {
+        var kbps: Int?
+        var playoutDelayMs: Int?
+        var jitterMs: Int?
+        var packetsLost: Int?
+        var roundTripTimeMs: Int?
+    }
+
+    @Published private(set) var latency = 0
+    @Published private(set) var video = Video()
+    @Published private(set) var audio = Audio()
+
+    /// Views showing the readings. The peer connections are not polled while there are none.
+    private var observers = 0
+    var isObserved: Bool { observers > 0 }
+
+    func beginObserving() { observers += 1 }
+    func endObserving() { observers = max(0, observers - 1) }
+
+    func setLatency(_ value: Int) {
+        if latency != value { latency = value }
+    }
+
+    func setVideo(_ value: Video) {
+        if video != value { video = value }
+    }
+
+    func setAudio(_ value: Audio) {
+        if audio != value { audio = value }
+    }
+
+    func reset() {
+        setLatency(0)
+        setVideo(Video())
+        setAudio(Audio())
+    }
+}
+
 #if canImport(WebRTC)
 @MainActor
 class WebRTCManager: NSObject, ObservableObject {
     @Published var videoView: RTCMTLNSVideoView?
     @Published var isConnected = false
-    @Published var latency: Int = 0
+    let streamStatistics = StreamStatistics()
     // OCR reads this on demand. Publishing every sample redraws unrelated SwiftUI views.
     private(set) var currentFrame: CVPixelBuffer?
     @Published var videoSize: CGSize?
-    @Published var inboundVideoKbps: Int?
     @Published var inboundFps: Double?
-    @Published var inboundVideoPlayoutDelayMs: Int?
-    @Published var inboundVideoJitterMs: Int?
-    @Published var inboundVideoDecodeMs: Int?
-    @Published var inboundVideoPacketsLost: Int?
-    @Published var iceCurrentRoundTripTimeMs: Int?
-    @Published var inboundAudioKbps: Int?
-    @Published var inboundAudioPlayoutDelayMs: Int?
-    @Published var inboundAudioJitterMs: Int?
-    @Published var inboundAudioPacketsLost: Int?
-    @Published var audioIceCurrentRoundTripTimeMs: Int?
     @Published private(set) var audioEnabled = false
     @Published private(set) var micEnabled = false
     @Published private(set) var updatingAudio = false
@@ -912,8 +953,9 @@ class WebRTCManager: NSObject, ObservableObject {
     }
     
     private func startLatencyMonitoring() {
-        connectionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            Task {
+        connectionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 await self.measureLatency()
                 await self.measureStreamStats()
             }
@@ -969,19 +1011,8 @@ class WebRTCManager: NSObject, ObservableObject {
 
     private func measureStreamStats() async {
         guard let peerConnection else {
-            await MainActor.run {
-                inboundVideoKbps = nil
-                inboundVideoPlayoutDelayMs = nil
-                inboundVideoJitterMs = nil
-                inboundVideoDecodeMs = nil
-                inboundVideoPacketsLost = nil
-                iceCurrentRoundTripTimeMs = nil
-                inboundAudioKbps = nil
-                inboundAudioPlayoutDelayMs = nil
-                inboundAudioJitterMs = nil
-                inboundAudioPacketsLost = nil
-                audioIceCurrentRoundTripTimeMs = nil
-            }
+            streamStatistics.setVideo(.init())
+            streamStatistics.setAudio(.init())
             return
         }
 
@@ -993,10 +1024,15 @@ class WebRTCManager: NSObject, ObservableObject {
             }
         }
 
+        // Only the statistics panel shows these readings, so skip the polling while it is closed.
+        guard streamStatistics.isObserved else { return }
+
         let lastBytes = lastInboundVideoBytesReceived
         let lastTs = lastInboundVideoBytesTimestamp
 
         let report = await peerConnection.statistics()
+        // The session may have ended or been replaced while the report was gathered.
+        guard self.peerConnection === peerConnection else { return }
         func numberValue(_ any: Any?) -> NSNumber? {
             any as? NSNumber
         }
@@ -1057,16 +1093,9 @@ class WebRTCManager: NSObject, ObservableObject {
         let now = Date().timeIntervalSince1970
 
         guard let bytesReceived else {
-            await MainActor.run {
-                self.lastInboundVideoBytesReceived = nil
-                self.lastInboundVideoBytesTimestamp = nil
-                self.inboundVideoKbps = nil
-                self.inboundVideoPlayoutDelayMs = nil
-                self.inboundVideoJitterMs = nil
-                self.inboundVideoDecodeMs = nil
-                self.inboundVideoPacketsLost = nil
-                self.iceCurrentRoundTripTimeMs = nil
-            }
+            lastInboundVideoBytesReceived = nil
+            lastInboundVideoBytesTimestamp = nil
+            streamStatistics.setVideo(.init())
             return
         }
 
@@ -1121,31 +1150,21 @@ class WebRTCManager: NSObject, ObservableObject {
             rttMs = nil
         }
 
-        await MainActor.run {
-            self.lastInboundVideoBytesReceived = bytesReceived
-            self.lastInboundVideoBytesTimestamp = now
-            self.lastJitterBufferDelaySeconds = jitterBufferDelaySeconds
-            self.lastJitterBufferEmittedCount = jitterBufferEmittedCount
-            self.inboundVideoKbps = kbps
-            self.inboundVideoPlayoutDelayMs = playoutDelayMs
-            self.inboundVideoJitterMs = jitterMs
-            self.inboundVideoDecodeMs = decodeMs
-            self.inboundVideoPacketsLost = packetsLost
-            self.iceCurrentRoundTripTimeMs = rttMs
-        }
+        lastInboundVideoBytesReceived = bytesReceived
+        lastInboundVideoBytesTimestamp = now
+        lastJitterBufferDelaySeconds = jitterBufferDelaySeconds
+        lastJitterBufferEmittedCount = jitterBufferEmittedCount
+        streamStatistics.setVideo(.init(
+            kbps: kbps,
+            playoutDelayMs: playoutDelayMs,
+            jitterMs: jitterMs,
+            decodeMs: decodeMs,
+            packetsLost: packetsLost,
+            roundTripTimeMs: rttMs
+        ))
 
         guard let audioPeerConnection else {
-            await MainActor.run {
-                self.lastInboundAudioBytesReceived = nil
-                self.lastInboundAudioBytesTimestamp = nil
-                self.lastAudioJitterBufferDelaySeconds = nil
-                self.lastAudioJitterBufferEmittedCount = nil
-                self.inboundAudioKbps = nil
-                self.inboundAudioPlayoutDelayMs = nil
-                self.inboundAudioJitterMs = nil
-                self.inboundAudioPacketsLost = nil
-                self.audioIceCurrentRoundTripTimeMs = nil
-            }
+            clearAudioStatistics()
             return
         }
 
@@ -1153,6 +1172,7 @@ class WebRTCManager: NSObject, ObservableObject {
         let lastAudioTs = lastInboundAudioBytesTimestamp
 
         let audioReport = await audioPeerConnection.statistics()
+        guard self.audioPeerConnection === audioPeerConnection else { return }
         func audioNumberValue(_ any: Any?) -> NSNumber? {
             any as? NSNumber
         }
@@ -1204,17 +1224,7 @@ class WebRTCManager: NSObject, ObservableObject {
         let audioNow = Date().timeIntervalSince1970
 
         guard let audioBytesReceived else {
-            await MainActor.run {
-                self.lastInboundAudioBytesReceived = nil
-                self.lastInboundAudioBytesTimestamp = nil
-                self.lastAudioJitterBufferDelaySeconds = nil
-                self.lastAudioJitterBufferEmittedCount = nil
-                self.inboundAudioKbps = nil
-                self.inboundAudioPlayoutDelayMs = nil
-                self.inboundAudioJitterMs = nil
-                self.inboundAudioPacketsLost = nil
-                self.audioIceCurrentRoundTripTimeMs = nil
-            }
+            clearAudioStatistics()
             return
         }
 
@@ -1260,17 +1270,25 @@ class WebRTCManager: NSObject, ObservableObject {
             audioRttMs = nil
         }
 
-        await MainActor.run {
-            self.lastInboundAudioBytesReceived = audioBytesReceived
-            self.lastInboundAudioBytesTimestamp = audioNow
-            self.lastAudioJitterBufferDelaySeconds = audioJitterBufferDelaySeconds
-            self.lastAudioJitterBufferEmittedCount = audioJitterBufferEmittedCount
-            self.inboundAudioKbps = audioKbps
-            self.inboundAudioPlayoutDelayMs = audioPlayoutDelayMs
-            self.inboundAudioJitterMs = audioJitterMs
-            self.inboundAudioPacketsLost = audioPacketsLost
-            self.audioIceCurrentRoundTripTimeMs = audioRttMs
-        }
+        lastInboundAudioBytesReceived = audioBytesReceived
+        lastInboundAudioBytesTimestamp = audioNow
+        lastAudioJitterBufferDelaySeconds = audioJitterBufferDelaySeconds
+        lastAudioJitterBufferEmittedCount = audioJitterBufferEmittedCount
+        streamStatistics.setAudio(.init(
+            kbps: audioKbps,
+            playoutDelayMs: audioPlayoutDelayMs,
+            jitterMs: audioJitterMs,
+            packetsLost: audioPacketsLost,
+            roundTripTimeMs: audioRttMs
+        ))
+    }
+
+    private func clearAudioStatistics() {
+        lastInboundAudioBytesReceived = nil
+        lastInboundAudioBytesTimestamp = nil
+        lastAudioJitterBufferDelaySeconds = nil
+        lastAudioJitterBufferEmittedCount = nil
+        streamStatistics.setAudio(.init())
     }
     
     private func measureLatency() async {
@@ -1288,9 +1306,10 @@ class WebRTCManager: NSObject, ObservableObject {
     }
     
     func sendInputEvent(_ event: InputEvent) {
-        guard let data = try? JSONEncoder().encode(event),
-              let dataChannel = dataChannel,
-              dataChannel.readyState == .open else {
+        // Check the channel first: there is nothing to encode for a channel that cannot send.
+        guard let dataChannel = dataChannel,
+              dataChannel.readyState == .open,
+              let data = try? JSONEncoder().encode(event) else {
             return
         }
         
@@ -1349,21 +1368,10 @@ class WebRTCManager: NSObject, ObservableObject {
         connectFailureMessage = nil
         setLastVideoFrameTime(nil)
         connectedIceTime = nil
-        latency = 0
+        streamStatistics.reset()
         videoSize = nil
         setFrameCaptureEnabled(false)
-        inboundVideoKbps = nil
         inboundFps = nil
-        inboundVideoPlayoutDelayMs = nil
-        inboundVideoJitterMs = nil
-        inboundVideoDecodeMs = nil
-        inboundVideoPacketsLost = nil
-        iceCurrentRoundTripTimeMs = nil
-        inboundAudioKbps = nil
-        inboundAudioPlayoutDelayMs = nil
-        inboundAudioJitterMs = nil
-        inboundAudioPacketsLost = nil
-        audioIceCurrentRoundTripTimeMs = nil
         lastInboundVideoBytesReceived = nil
         lastInboundVideoBytesTimestamp = nil
         lastInboundAudioBytesReceived = nil
@@ -1556,7 +1564,7 @@ extension WebRTCManager: @preconcurrency RTCDataChannelDelegate {
         switch message.type {
         case "pong":
             if let startTime = latencyMeasurementStart {
-                latency = Int(Date().timeIntervalSince(startTime) * 1000)
+                streamStatistics.setLatency(Int(Date().timeIntervalSince(startTime) * 1000))
                 latencyMeasurementStart = nil
             }
         case "video-frame":

@@ -182,6 +182,9 @@ class OCRManager: ObservableObject {
         return regionRect
     }
     
+    /// Creating a Core Image context is expensive, and one context can render from any thread.
+    nonisolated private static let cropContext = CIContext()
+
     nonisolated private func cropPixelBuffer(_ pixelBuffer: CVPixelBuffer, to rect: CGRect) -> CVPixelBuffer {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let sourceExtent = ciImage.extent.integral
@@ -210,8 +213,7 @@ class OCRManager: ObservableObject {
             return pixelBuffer
         }
         
-        let context = CIContext()
-        context.render(croppedImage, to: outputBuffer)
+        Self.cropContext.render(croppedImage, to: outputBuffer)
         
         return outputBuffer
     }
